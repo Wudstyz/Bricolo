@@ -44,7 +44,7 @@ public struct LegoModel: Sendable {
 
 public enum Legolizer {
     // MARK: palette
-    static let reducedIDs = [0, 15, 71, 72, 4, 14, 1, 2, 25, 19, 70, 272, 288, 320, 28, 85, 27, 84]
+    static let reducedIDs = [0, 15, 71, 72, 7, 4, 14, 1, 2, 10, 326, 25, 19, 78, 84, 70, 308, 272, 288, 320, 28, 85, 27, 191, 8]
     static let excluded = ["pearl", "metal", "glitter", "chrome", "opal", "satin", "speckle", "milky", "glow", "flat silver", "flat dark gold", "glow"]
 
     public static func palette(_ mode: PaletteMode, db: PartsDatabase, meanRGB: RGB8) -> [ColorDef] {

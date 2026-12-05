@@ -58,9 +58,13 @@ final class AppModel: ObservableObject {
     init() {
         db = try? PartsDatabase()
         // Mode démonstration pour la vérification : BRICOLO_DEMO=1 [BRICOLO_TAB=layers|parts]
-        if ProcessInfo.processInfo.environment["BRICOLO_DEMO"] != nil {
+        if ProcessInfo.processInfo.environment["BRICOLO_DEMO"] != nil || ProcessInfo.processInfo.environment["BRICOLO_PHOTO"] != nil {
             Task { @MainActor in
-                self.loadDemo()
+                if let ph = ProcessInfo.processInfo.environment["BRICOLO_PHOTO"] {
+                    self.loadURL(URL(fileURLWithPath: ph), slot: 0)
+                    self.scaleMode = .studs; self.scaleValue = Double(ProcessInfo.processInfo.environment["BRICOLO_STUDS"] ?? "") ?? 28
+                    if ProcessInfo.processInfo.environment["BRICOLO_PALETTE"] == "complete" { self.lego.palette = .complete }
+                } else { self.loadDemo() }
                 try? await Task.sleep(nanoseconds: 2_500_000_000)
                 self.generate()
                 while !(self.phase == .done) { try? await Task.sleep(nanoseconds: 300_000_000) }

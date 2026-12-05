@@ -60,7 +60,7 @@ final class ModelScene {
         stepCount = steps.count
         let nx = model.nx, nz = model.nz, nl = model.nl
         center = SCNVector3(CGFloat(nx) * 10, CGFloat(nl) * 4, CGFloat(nz) * 10)
-        radius = (CGFloat(nx * nx + nz * nz) * 100 + CGFloat(nl * nl) * 16).squareRoot() * 1.7 + 40
+        radius = max((CGFloat(nx * nx + nz * nz) * 100 + CGFloat(nl * nl) * 16).squareRoot() * 1.7 + 40, CGFloat(nl) * 4 * 3.0)
         scene.background.contents = NSColor(calibratedWhite: 0.13, alpha: 1)
 
         var occ = [Bool](repeating: false, count: nx * nz * nl)
@@ -124,7 +124,7 @@ final class ModelScene {
     }
 
     func resetCamera() {
-        cameraNode.position = SCNVector3(center.x + radius * 0.55, center.y + radius * 0.45, center.z + radius * 1.0)
+        cameraNode.position = SCNVector3(center.x + radius * 0.25, center.y + radius * 0.25, center.z + radius * 1.0)
         cameraNode.look(at: center)
     }
 
@@ -145,8 +145,8 @@ final class ModelScene {
         let h = CGFloat(t) * 8
         let tgt = SCNVector3(center.x, h * 0.5, center.z)
         let halfW = center.x, halfD = center.z
-        let r = (halfW * halfW + halfD * halfD + (h / 2) * (h / 2)).squareRoot() * 1.7 + 40
-        cameraNode.position = SCNVector3(tgt.x + r * 0.55, tgt.y + r * 0.45, tgt.z + r * 1.0)
+        let r = max((halfW * halfW + halfD * halfD + (h / 2) * (h / 2)).squareRoot() * 1.7 + 40, h / 2 * 3.0)
+        cameraNode.position = SCNVector3(tgt.x + r * 0.5, tgt.y + r * 0.4, tgt.z + r * 1.0)
         cameraNode.look(at: tgt)
     }
 
