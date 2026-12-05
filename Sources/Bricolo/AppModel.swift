@@ -58,9 +58,12 @@ final class AppModel: ObservableObject {
     init() {
         db = try? PartsDatabase()
         // Mode démonstration pour la vérification : BRICOLO_DEMO=1 [BRICOLO_TAB=layers|parts]
-        if ProcessInfo.processInfo.environment["BRICOLO_DEMO"] != nil || ProcessInfo.processInfo.environment["BRICOLO_PHOTO"] != nil {
+        if ProcessInfo.processInfo.environment["BRICOLO_DEMO"] != nil || ProcessInfo.processInfo.environment["BRICOLO_PHOTO"] != nil || ProcessInfo.processInfo.environment["BRICOLO_SHEET"] != nil {
             Task { @MainActor in
-                if let ph = ProcessInfo.processInfo.environment["BRICOLO_PHOTO"] {
+                if let sh = ProcessInfo.processInfo.environment["BRICOLO_SHEET"] {
+                    self.importSheet(url: URL(fileURLWithPath: sh))
+                    self.scaleMode = .studs; self.scaleValue = Double(ProcessInfo.processInfo.environment["BRICOLO_STUDS"] ?? "") ?? 24
+                } else if let ph = ProcessInfo.processInfo.environment["BRICOLO_PHOTO"] {
                     self.loadURL(URL(fileURLWithPath: ph), slot: 0)
                     self.scaleMode = .studs; self.scaleValue = Double(ProcessInfo.processInfo.environment["BRICOLO_STUDS"] ?? "") ?? 28
                     if ProcessInfo.processInfo.environment["BRICOLO_PALETTE"] == "complete" { self.lego.palette = .complete }
@@ -92,6 +95,7 @@ final class AppModel: ObservableObject {
         process(index: i)
     }
     func removeImage(slot: Int) {
+        sheetImage = nil
         guard let i = slots.firstIndex(where: { $0.id == slot }) else { return }
         slots[i].image = nil; slots[i].silhouette = nil; slots[i].cutout = nil
     }
@@ -102,7 +106,55 @@ final class AppModel: ObservableObject {
               let img = CGImageSourceCreateThumbnailAtIndex(src, 0, opts) else { statusMessage = L.t("Image illisible", "Unreadable image"); return }
         setImage(img, slot: slot)
     }
-    func reprocessAll() { for i in slots.indices where slots[i].image != nil { process(index: i) } }
+    func reprocessAll() {
+        for i in slots.indices where slots[i].image != nil { process(index: i) }
+        if let sheet = sheetImage { importSheet(sheet) }
+    }
+
+    // MARK: planches de personnage
+    private var sheetImage: CGImage?
+    @Published var sheetInfo: String?
+
+    func importSheet(url: URL) {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let img = CGImageSourceCreateThumbnailAtIndex(src, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+                                                                      kCGImageSourceThumbnailMaxPixelSize: 3000] as CFDictionary) else { statusMessage = L.t("Image illisible", "Unreadable image"); return }
+        importSheet(img)
+    }
+
+    /// Découpe la planche en vues (face, côté, dos…) et les place dans les emplacements.
+    func importSheet(_ img: CGImage) {
+        sheetImage = img
+        let method = segmentation, tol = tolerance
+        for i in slots.indices { slots[i].busy = true }
+        Task.detached(priority: .userInitiated) {
+            let res = Segmenter.sheetImport(from: img, method: method, tolerance: tol)
+            let angles = SheetLayout.assignAngles(res.silhouettes, isGrid: res.isGrid)
+            let cuts = res.silhouettes.map { $0.cutoutImage().map { NSImage(cgImage: $0, size: NSSize(width: $0.width, height: $0.height)) } }
+            await MainActor.run {
+                for i in self.slots.indices { self.slots[i].busy = false; self.slots[i].image = nil; self.slots[i].silhouette = nil; self.slots[i].cutout = nil }
+                if res.silhouettes.isEmpty { self.statusMessage = L.t("Aucune vue détectée sur la planche.", "No view found on the sheet."); self.sheetInfo = nil; return }
+                for (k, a) in angles.enumerated() {
+                    if let i = self.slots.firstIndex(where: { $0.id == a }) { self.slots[i].silhouette = res.silhouettes[k]; self.slots[i].cutout = cuts[k] }
+                }
+                self.sheetInfo = L.t("\(angles.count) vues détectées" + (res.isGrid ? " (grille : 1re image de chaque ligne)" : ""),
+                                     "\(angles.count) views found" + (res.isGrid ? " (grid: first frame of each row)" : ""))
+            }
+        }
+    }
+
+    /// Échange deux vues (si l'ordre deviné ne convient pas).
+    func swapSlots(_ a: Int, _ b: Int) {
+        guard let i = slots.firstIndex(where: { $0.id == a }), let j = slots.firstIndex(where: { $0.id == b }), i != j else { return }
+        let (img, sil, cut) = (slots[i].image, slots[i].silhouette, slots[i].cutout)
+        slots[i].image = slots[j].image; slots[i].silhouette = slots[j].silhouette; slots[i].cutout = slots[j].cutout
+        slots[j].image = img; slots[j].silhouette = sil; slots[j].cutout = cut
+    }
+
+    func loadSheetDemo() {
+        importSheet(DemoImages.rocketSheet())
+        scaleMode = .studs; scaleValue = 20
+    }
     func process(index i: Int) {
         guard let img = slots[i].image else { return }
         slots[i].busy = true

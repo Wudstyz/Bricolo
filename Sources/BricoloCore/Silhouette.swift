@@ -82,6 +82,85 @@ public enum Segmenter {
         return sil.isUsable ? sil : nil
     }
 
+    // MARK: planche de personnage (plusieurs vues sur une seule image)
+
+    public struct SheetImport: Sendable {
+        public var silhouettes: [Silhouette]
+        /// true : grille (une ligne par direction, on garde la 1re image de chaque ligne)
+        public var isGrid: Bool
+    }
+
+    /// Plages occupées d'un profil 1D, séparées par au moins `minGap` cases vides.
+    static func runs(_ occupancy: [Int], minGap: Int) -> [(Int, Int)] {
+        var segs: [(Int, Int)] = []
+        var i = 0
+        let n = occupancy.count
+        while i < n {
+            if occupancy[i] > 0 {
+                var end = i, gap = 0, k = i
+                while k < n && gap < minGap { if occupancy[k] > 0 { end = k; gap = 0 } else { gap += 1 }; k += 1 }
+                segs.append((i, end)); i = k
+            } else { i += 1 }
+        }
+        return segs
+    }
+
+    /// Découpe une planche en silhouettes : une rangée de vues (gauche → droite) ou une grille de sprites.
+    public static func sheetImport(from image: CGImage, method: SegmentationMethod = .auto,
+                                   tolerance: Double = 48, maxDimension: Int = 1600) -> SheetImport {
+        guard let (small, px, w, h) = rasterize(image, maxDimension: maxDimension) else { return SheetImport(silhouettes: [], isGrid: false) }
+        let uniform = borderSpread(px, w: w, h: h) < 14
+        var mask: [Bool]?
+        if method == .auto, !uniform { mask = visionMask(small, w: w, h: h) }
+        let m = mask ?? backgroundMask(px, w: w, h: h, tolerance: tolerance)
+
+        func occupancyCols(_ y0: Int, _ y1: Int) -> [Int] {
+            var c = [Int](repeating: 0, count: w)
+            for y in y0...y1 { for x in 0..<w where m[y * w + x] { c[x] += 1 } }
+            return c
+        }
+        func views(inRows y0: Int, _ y1: Int, firstOnly: Bool) -> [Silhouette] {
+            let cols = occupancyCols(y0, y1)
+            let segs = runs(cols, minGap: max(4, w / 80))
+            guard let biggest = segs.map({ cols[$0.0...$0.1].reduce(0, +) }).max() else { return [] }
+            var out: [Silhouette] = []
+            for seg in segs where cols[seg.0...seg.1].reduce(0, +) * 10 >= biggest {
+                let sw = seg.1 - seg.0 + 1, sh = y1 - y0 + 1
+                var sm = [Bool](repeating: false, count: sw * sh)
+                var srgba = [UInt8](repeating: 255, count: sw * sh * 4)
+                for y in 0..<sh { for x in 0..<sw {
+                    sm[y * sw + x] = m[(y0 + y) * w + seg.0 + x]
+                    for c in 0..<4 { srgba[(y * sw + x) * 4 + c] = px[((y0 + y) * w + seg.0 + x) * 4 + c] }
+                } }
+                var sil = Silhouette(width: sw, height: sh, mask: sm, rgba: srgba)
+                clean(&sil); sil.computeBBox()
+                if sil.isUsable { out.append(sil); if firstOnly { break } }
+            }
+            return out
+        }
+
+        // 1) lignes séparées ?
+        var rowOcc = [Int](repeating: 0, count: h)
+        for y in 0..<h { for x in 0..<w where m[y * w + x] { rowOcc[y] += 1 } }
+        let rowSegs = runs(rowOcc, minGap: max(4, h / 80))
+        let rowAreas = rowSegs.map { rowOcc[$0.0...$0.1].reduce(0, +) }
+        let bigRows = zip(rowSegs, rowAreas).filter { $0.1 * 6 >= (rowAreas.max() ?? 1) }.map { $0.0 }
+        if bigRows.count >= 2 {
+            let perRow = bigRows.map { views(inRows: $0.0, $0.1, firstOnly: false) }
+            if perRow.allSatisfy({ $0.count >= 2 }) || perRow.filter({ $0.count >= 2 }).count >= 2 {
+                return SheetImport(silhouettes: perRow.compactMap { $0.first }, isGrid: true)
+            }
+        }
+        // 2) une rangée de vues
+        return SheetImport(silhouettes: views(inRows: 0, h - 1, firstOnly: false), isGrid: false)
+    }
+
+    /// Compatibilité : liste des vues d'une planche.
+    public static func sheetSilhouettes(from image: CGImage, method: SegmentationMethod = .auto,
+                                        tolerance: Double = 48, maxDimension: Int = 1600) -> [Silhouette] {
+        sheetImport(from: image, method: method, tolerance: tolerance, maxDimension: maxDimension).silhouettes
+    }
+
     static func visionMask(_ img: CGImage, w: Int, h: Int) -> [Bool]? {
         let req = VNGenerateForegroundInstanceMaskRequest()
         let handler = VNImageRequestHandler(cgImage: img, options: [:])

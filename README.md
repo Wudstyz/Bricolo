@@ -7,6 +7,7 @@
 ## Fonctionnalités
 
 - 1 à 4 photos (face, côtés, dos), détourage automatique (Vision, sur l'appareil) ou fond uni.
+- **Planches de personnage** : une seule image avec plusieurs vues (face · côté · dos côte à côte) ou une grille de sprites (une ligne par direction) est découpée automatiquement en vues ; le sens du profil est deviné, et un clic droit sur une vue permet d'échanger deux vues si l'ordre est mauvais. Vues strictement de face / de profil / de dos recommandées (pas de trois-quarts).
 - Échelle : largeur en tenons, ou dimension réelle en cm.
 - Reconstruction du volume : intersection des silhouettes (2 photos ou plus) ou gonflage en « coussin » (1 photo).
 - Couleurs Lego réelles (palette réduite, complète ou une seule couleur), uniquement des combinaisons pièce + couleur qui existent.
@@ -65,6 +66,7 @@ Code : © Wudstyz. Bibliothèque de pièces LDraw sous licence CC BY 4.0 (ldraw.
 ## Features
 
 - 1–4 photos (front, sides, back); automatic cut-out (on-device Vision) or plain background.
+- **Character sheets**: a single image with several views (front · side · back side by side) or a sprite grid (one row per direction) is split into views automatically; the profile direction is guessed, and right-clicking a view lets you swap two views if the order is wrong. Strict front / side / back views recommended (no three-quarter views).
 - Scale: width in studs, or real size in cm.
 - Volume reconstruction: silhouette intersection (2+ photos) or "pillow" inflation (1 photo).
 - Real brick colours (reduced, full or single-colour palette), only existing part + colour combinations.

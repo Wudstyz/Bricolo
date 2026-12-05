@@ -3,6 +3,19 @@ import CoreGraphics
 
 /// Photos d'exemple dessinées par le code (une petite fusée vue de face et de côté).
 public enum DemoImages {
+    /// Planche d'exemple : face, profil, dos côte à côte, avec une légende parasite.
+    public static func rocketSheet() -> CGImage {
+        let views = [rocket(side: false), rocket(side: true), rocket(side: false)]
+        let w = 600 * 3, h = 900
+        let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        ctx.setFillColor(CGColor(red: 0.96, green: 0.96, blue: 0.94, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        for (i, v) in views.enumerated() { ctx.draw(v, in: CGRect(x: i * 600, y: 0, width: 600, height: 900)) }
+        return ctx.makeImage()!
+    }
+
     public static func rocket(side: Bool) -> CGImage {
         let w = 600, h = 900
         let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,

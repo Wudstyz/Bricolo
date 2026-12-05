@@ -55,7 +55,11 @@ struct Sidebar: View {
                         HStack { Text(L.t("Tolérance", "Tolerance")).font(.caption)
                             Slider(value: $m.tolerance, in: 10...120) { editing in if !editing { m.reprocessAll() } } }
                     }
-                    Button(L.t("Essayer avec un exemple", "Try an example")) { m.loadDemo() }.buttonStyle(.link)
+                    SheetDropZone()
+                    HStack(spacing: 14) {
+                        Button(L.t("Exemple : 2 photos", "Example: 2 photos")) { m.loadDemo() }
+                        Button(L.t("Exemple : planche", "Example: sheet")) { m.loadSheetDemo() }
+                    }.buttonStyle(.link).font(.caption)
                 }
                 section(L.t("2 · Échelle", "2 · Scale")) {
                     Picker("", selection: $m.scaleMode) { ForEach(ScaleMode.allCases) { Text($0.label).tag($0) } }.labelsHidden()
@@ -106,6 +110,33 @@ struct Sidebar: View {
     }
 }
 
+struct SheetDropZone: View {
+    @EnvironmentObject var m: AppModel
+    @State private var targeted = false
+    var body: some View {
+        VStack(spacing: 4) {
+            HStack {
+                Image(systemName: "rectangle.split.3x1")
+                Text(L.t("Importer une planche de personnage…", "Import a character sheet…")).font(.callout)
+            }
+            .frame(maxWidth: .infinity).padding(.vertical, 8)
+            .background(RoundedRectangle(cornerRadius: 8).strokeBorder(targeted ? Theme.accent : Color.secondary.opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [4])))
+            .contentShape(Rectangle())
+            .onTapGesture {
+                let p = NSOpenPanel(); p.allowedContentTypes = [.image]; p.allowsMultipleSelection = false
+                if p.runModal() == .OK, let u = p.url { m.importSheet(url: u) }
+            }
+            .onDrop(of: [.fileURL], isTargeted: $targeted) { providers in
+                guard let p = providers.first else { return false }
+                _ = p.loadObject(ofClass: URL.self) { url, _ in if let url { Task { @MainActor in m.importSheet(url: url) } } }
+                return true
+            }
+            Text(m.sheetInfo ?? L.t("Une image avec plusieurs vues (face, côté, dos), ou une grille de sprites.", "One image with several views (front, side, back), or a sprite grid."))
+                .font(.caption2).foregroundStyle(.secondary).multilineTextAlignment(.center)
+        }
+    }
+}
+
 struct PhotoSlotView: View {
     @EnvironmentObject var m: AppModel
     let slot: PhotoSlot
@@ -130,6 +161,13 @@ struct PhotoSlotView: View {
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(targeted ? Theme.accent : .clear, lineWidth: 2))
         .contentShape(Rectangle())
         .onTapGesture { pick() }
+        .contextMenu {
+            if slot.silhouette != nil {
+                ForEach(m.slots.filter { $0.id != slot.id }) { other in
+                    Button(L.t("Échanger avec « \(other.title) »", "Swap with “\(other.title)”")) { m.swapSlots(slot.id, other.id) }
+                }
+            }
+        }
         .onDrop(of: [.fileURL], isTargeted: $targeted) { providers in
             guard let p = providers.first else { return false }
             _ = p.loadObject(ofClass: URL.self) { url, _ in if let url { Task { @MainActor in m.loadURL(url, slot: slot.id) } } }

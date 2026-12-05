@@ -198,3 +198,34 @@ public enum Reconstructor {
         return model
     }
 }
+
+public enum SheetLayout {
+    /// Angles des vues d'une planche.
+    /// Rangée : face, côté, dos, côté opposé (gauche → droite). Grille : face, dos, côté, côté opposé (haut → bas).
+    /// Le sens du profil (regarde à gauche ou à droite) est deviné en gardant l'orientation
+    /// qui conserve le plus de volume en croisant la face et le profil.
+    public static func assignAngles(_ views: [Silhouette], isGrid: Bool = false) -> [Int] {
+        guard views.count >= 2 else { return views.isEmpty ? [] : [0] }
+        let sideIndex = isGrid ? 2 : 1
+        func volume(side angle: Int) -> Int {
+            guard views.count > sideIndex else { return 0 }
+            var rs = ReconstructionSettings(); rs.scale = .studsWide(14)
+            let v = [PhotoView(silhouette: views[0], angle: 0), PhotoView(silhouette: views[sideIndex], angle: angle)]
+            return (try? Reconstructor.reconstruct(views: v, settings: rs).count) ?? 0
+        }
+        let side = volume(side: 90) >= volume(side: 270) ? 90 : 270
+        let opposite = side == 90 ? 270 : 90
+        if isGrid {
+            switch views.count {
+            case 2: return [0, 180]
+            case 3: return [0, 180, side]
+            default: return [0, 180, side, opposite]
+            }
+        }
+        switch views.count {
+        case 2: return [0, side]
+        case 3: return [0, side, 180]
+        default: return [0, side, 180, opposite]
+        }
+    }
+}

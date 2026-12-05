@@ -48,6 +48,30 @@ final class PipelineTests: XCTestCase {
         }
     }
 
+    func testSheetSplit() throws {
+        let views = Segmenter.sheetSilhouettes(from: DemoImages.rocketSheet(), method: .plainBackground)
+        XCTAssertEqual(views.count, 3)
+        let angles = SheetLayout.assignAngles(views)
+        XCTAssertEqual(angles.first, 0)
+        XCTAssertEqual(angles.last, 180)
+        var rs = ReconstructionSettings(); rs.scale = .studsWide(20)
+        let vox = try Reconstructor.reconstruct(views: zip(views, angles).map { PhotoView(silhouette: $0, angle: $1) }, settings: rs)
+        XCTAssertGreaterThan(vox.count, 300)
+    }
+
+    func testSheetGridFromDisk() throws {
+        // Grille de sprites (4 lignes × 4 colonnes) : on prend la 1re image de chaque ligne.
+        let w = 2400, h = 2400
+        let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        ctx.setFillColor(CGColor(gray: 1, alpha: 1)); ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        let cell = DemoImages.rocket(side: false)
+        for r in 0..<4 { for c in 0..<4 { ctx.draw(cell, in: CGRect(x: c * 600, y: r * 600, width: 600, height: 600)) } }
+        let res = Segmenter.sheetImport(from: ctx.makeImage()!, method: .plainBackground)
+        XCTAssertTrue(res.isGrid)
+        XCTAssertEqual(res.silhouettes.count, 4)
+    }
+
     func testSinglePhotoInflate() throws {
         let db = try PartsDatabase()
         let front = makeSil({ x, y in
