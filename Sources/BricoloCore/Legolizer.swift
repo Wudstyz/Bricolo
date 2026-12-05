@@ -5,7 +5,8 @@ public enum PieceCap: String, CaseIterable, Sendable { case small, normal, large
 
 public struct LegoSettings: Sendable {
     public var palette: PaletteMode = .reduced
-    public var colorSmoothing = 1        // 0…3 passes de lissage (niveau de détail des couleurs)
+    public var colorSmoothing = 2        // 0…3 passes de lissage (niveau de détail des couleurs)
+    public var paletteSize = 16          // nombre de couleurs de la palette adaptée
     public var hollow = 0                // 0 = plein, 1 ou 2 = épaisseur de coque en tenons
     public var pieceCap: PieceCap = .normal
     public var maxStepPieces = 24
@@ -47,10 +48,26 @@ public enum Legolizer {
     static let reducedIDs = [0, 15, 71, 72, 7, 4, 14, 1, 2, 10, 326, 25, 19, 78, 84, 70, 308, 272, 288, 320, 28, 85, 27, 191, 8]
     static let excluded = ["pearl", "metal", "glitter", "chrome", "opal", "satin", "speckle", "milky", "glow", "flat silver", "flat dark gold", "glow"]
 
-    public static func palette(_ mode: PaletteMode, db: PartsDatabase, meanRGB: RGB8) -> [ColorDef] {
+    public static func palette(_ mode: PaletteMode, db: PartsDatabase, meanRGB: RGB8, model: VoxelModel? = nil, size: Int = 16) -> [ColorDef] {
         let ok = db.buildableColors.filter { c in !excluded.contains { c.name.lowercased().contains($0) } }
         switch mode {
         case .reduced:
+            // Palette adaptée : les `size` couleurs Lego les plus utiles pour CETTE image.
+            if let model {
+                var hist = [Int: Int]()
+                for i in 0..<model.filled.count where model.filled[i] { hist[model.rgb[i].packed, default: 0] += 1 }
+                let labs = ok.map { $0.lab }
+                var counts = [Int](repeating: 0, count: ok.count)
+                for (key, n) in hist {
+                    let lab = RGB8(r: UInt8(key >> 16), g: UInt8((key >> 8) & 255), b: UInt8(key & 255)).lab
+                    var best = 0, bd = Double.infinity
+                    for (j, l) in labs.enumerated() { let d = l.perceptual(lab); if d < bd { bd = d; best = j } }
+                    counts[best] += n
+                }
+                let total = max(1, counts.reduce(0, +))
+                let picked = zip(ok, counts).filter { $0.1 * 400 >= total }.sorted { $0.1 > $1.1 }.prefix(size).map { $0.0 }
+                if !picked.isEmpty { return Array(picked) }
+            }
             let r = reducedIDs.compactMap { id in ok.first { $0.id == id } }
             return r.isEmpty ? Array(ok.prefix(12)) : r
         case .complete:
@@ -69,7 +86,7 @@ public enum Legolizer {
         var sr = 0, sg = 0, sb = 0, n = 0
         for i in 0..<model.filled.count where model.filled[i] { sr += Int(model.rgb[i].r); sg += Int(model.rgb[i].g); sb += Int(model.rgb[i].b); n += 1 }
         let mean = n > 0 ? RGB8(r: UInt8(sr / n), g: UInt8(sg / n), b: UInt8(sb / n)) : RGB8(r: 128, g: 128, b: 128)
-        let pal = palette(settings.palette, db: db, meanRGB: mean)
+        let pal = palette(settings.palette, db: db, meanRGB: mean, model: model, size: settings.paletteSize)
         let labs = pal.map { $0.lab }
         var cache = [Int: Int16]()
         var grid = [Int16](repeating: -1, count: model.filled.count)
@@ -78,7 +95,7 @@ public enum Legolizer {
             if let v = cache[key] { grid[i] = v; continue }
             let lab = c.lab
             var best = 0, bd = Double.infinity
-            for (j, l) in labs.enumerated() { let d = l.distance2(lab); if d < bd { bd = d; best = j } }
+            for (j, l) in labs.enumerated() { let d = l.perceptual(lab); if d < bd { bd = d; best = j } }
             cache[key] = Int16(best); grid[i] = Int16(best)
         }
         // lissage majoritaire 3D

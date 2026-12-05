@@ -41,6 +41,7 @@ final class AppModel: ObservableObject {
     @Published var scaleMode: ScaleMode = .studs
     @Published var scaleValue = 24.0
     @Published var depthPct = 60.0
+    @Published var roundVolumes = true
     @Published var segmentation: SegmentationMethod = .auto { didSet { if oldValue != segmentation { reprocessAll() } } }
     @Published var tolerance = 48.0
     @Published var lego = LegoSettings()
@@ -186,6 +187,7 @@ final class AppModel: ObservableObject {
         case .widthCM: rs.scale = .widthCM(scaleValue)
         }
         rs.depthRatio = depthPct / 100
+        rs.roundSections = roundVolumes
         let ls = lego
         phase = .working(0.02, L.t("Reconstruction du volume", "Rebuilding the volume")); playing = false
         Task.detached(priority: .userInitiated) {

@@ -60,7 +60,7 @@ final class ModelScene {
         stepCount = steps.count
         let nx = model.nx, nz = model.nz, nl = model.nl
         center = SCNVector3(CGFloat(nx) * 10, CGFloat(nl) * 4, CGFloat(nz) * 10)
-        radius = max((CGFloat(nx * nx + nz * nz) * 100 + CGFloat(nl * nl) * 16).squareRoot() * 1.7 + 40, CGFloat(nl) * 4 * 3.0)
+        radius = max((CGFloat(nx * nx + nz * nz) * 100 + CGFloat(nl * nl) * 16).squareRoot() * 1.7 + 40, CGFloat(nl) * 4 * 3.4)
         scene.background.contents = NSColor(calibratedWhite: 0.13, alpha: 1)
 
         var occ = [Bool](repeating: false, count: nx * nz * nl)
@@ -88,8 +88,8 @@ final class ModelScene {
                 let m = SCNMaterial()
                 m.lightingModel = .blinn
                 m.diffuse.contents = NSColor(srgbRed: CGFloat(col.rgb.r) / 255, green: CGFloat(col.rgb.g) / 255, blue: CGFloat(col.rgb.b) / 255, alpha: 1)
-                m.specular.contents = NSColor(white: 0.35, alpha: 1)
-                m.shininess = 0.35
+                m.specular.contents = NSColor(white: 0.5, alpha: 1)
+                m.shininess = 0.45
                 m.isDoubleSided = true
                 if lit { m.emission.contents = NSColor(white: 0.30, alpha: 1) }
                 return m
@@ -107,13 +107,13 @@ final class ModelScene {
         baseNode.position = SCNVector3(center.x, -3, center.z)
         scene.rootNode.addChildNode(baseNode)
 
-        let amb = SCNNode(); amb.light = SCNLight(); amb.light!.type = .ambient; amb.light!.intensity = 520
+        let amb = SCNNode(); amb.light = SCNLight(); amb.light!.type = .ambient; amb.light!.intensity = 780
         amb.light!.color = NSColor(white: 1, alpha: 1)
         scene.rootNode.addChildNode(amb)
-        let sun = SCNNode(); sun.light = SCNLight(); sun.light!.type = .directional; sun.light!.intensity = 900
+        let sun = SCNNode(); sun.light = SCNLight(); sun.light!.type = .directional; sun.light!.intensity = 1100
         sun.eulerAngles = SCNVector3(-0.9, 0.7, 0)
         scene.rootNode.addChildNode(sun)
-        let fill = SCNNode(); fill.light = SCNLight(); fill.light!.type = .directional; fill.light!.intensity = 350
+        let fill = SCNNode(); fill.light = SCNLight(); fill.light!.type = .directional; fill.light!.intensity = 500
         fill.eulerAngles = SCNVector3(-0.3, -2.4, 0)
         scene.rootNode.addChildNode(fill)
 
@@ -145,7 +145,7 @@ final class ModelScene {
         let h = CGFloat(t) * 8
         let tgt = SCNVector3(center.x, h * 0.5, center.z)
         let halfW = center.x, halfD = center.z
-        let r = max((halfW * halfW + halfD * halfD + (h / 2) * (h / 2)).squareRoot() * 1.7 + 40, h / 2 * 3.0)
+        let r = max((halfW * halfW + halfD * halfD + (h / 2) * (h / 2)).squareRoot() * 1.7 + 40, h / 2 * 3.4)
         cameraNode.position = SCNVector3(tgt.x + r * 0.5, tgt.y + r * 0.4, tgt.z + r * 1.0)
         cameraNode.look(at: tgt)
     }

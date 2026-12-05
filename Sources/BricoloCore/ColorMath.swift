@@ -27,6 +27,12 @@ public struct Lab: Sendable {
         let fx = f(x), fy = f(y), fz = f(z)
         self.init(l: 116 * fy - 16, a: 500 * (fx - fy), b: 200 * (fy - fz))
     }
+    /// Distance qui pèse moins la luminosité : on préfère garder la teinte et la saturation
+    /// plutôt que de tomber sur un gris de même clarté.
+    public func perceptual(_ o: Lab) -> Double {
+        let dl = l - o.l, da = a - o.a, db = b - o.b
+        return 0.5 * dl * dl + da * da + db * db
+    }
     public func distance2(_ o: Lab) -> Double {
         let dl = l - o.l, da = a - o.a, db = b - o.b
         return dl * dl + da * da + db * db

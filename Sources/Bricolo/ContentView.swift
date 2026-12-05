@@ -74,12 +74,18 @@ struct Sidebar: View {
                 }
                 section(L.t("3 · Réglages", "3 · Settings")) {
                     Picker(L.t("Couleurs", "Colours"), selection: $m.lego.palette) {
-                        Text(L.t("Palette réduite", "Reduced palette")).tag(PaletteMode.reduced)
+                        Text(L.t("Palette adaptée", "Adapted palette")).tag(PaletteMode.reduced)
                         Text(L.t("Palette complète", "Full palette")).tag(PaletteMode.complete)
                         Text(L.t("Une seule couleur", "Single colour")).tag(PaletteMode.mono)
                     }
+                    if m.lego.palette == .reduced {
+                        HStack { Text(L.t("Nombre de couleurs", "Number of colours")).font(.caption)
+                            Slider(value: Binding(get: { Double(m.lego.paletteSize) }, set: { m.lego.paletteSize = Int($0) }), in: 4...32, step: 1)
+                            Text("\(m.lego.paletteSize)").font(.caption).monospacedDigit().frame(width: 24) }
+                    }
                     HStack { Text(L.t("Lissage des couleurs", "Colour smoothing")).font(.caption)
                         Slider(value: Binding(get: { Double(m.lego.colorSmoothing) }, set: { m.lego.colorSmoothing = Int($0) }), in: 0...3, step: 1) }
+                    Toggle(L.t("Arrondir les volumes", "Round the volumes"), isOn: $m.roundVolumes)
                     Picker(L.t("Intérieur", "Inside"), selection: $m.lego.hollow) {
                         Text(L.t("Plein", "Solid")).tag(0); Text(L.t("Creux (coque 1)", "Hollow (shell 1)")).tag(1); Text(L.t("Creux (coque 2)", "Hollow (shell 2)")).tag(2)
                     }

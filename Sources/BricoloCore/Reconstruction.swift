@@ -18,6 +18,10 @@ public struct ReconstructionSettings: Sendable {
     /// profondeur relative à la largeur quand une seule direction est photographiée
     public var depthRatio: Double = 0.6
     public var maxCells = 2_500_000
+    /// Arrondit chaque coupe horizontale (l'intersection de silhouettes donne des sections rectangulaires).
+    public var roundSections = true
+    /// 2 = ellipse parfaite ; plus grand = plus carré.
+    public var roundness = 2.3
     public init() {}
 }
 
@@ -41,6 +45,44 @@ public struct VoxelModel: Sendable {
 public enum ReconstructionError: Error { case noViews, tooSmall }
 
 public enum Reconstructor {
+    /// L'intersection de silhouettes face + côté donne, à chaque hauteur, un ou plusieurs rectangles.
+    /// On remplace chaque rectangle par une super-ellipse inscrite : une tête redevient ronde.
+    static func roundSections(_ m: inout VoxelModel, exponent: Double) {
+        let nx = m.nx, nz = m.nz
+        var label = [Int32](repeating: 0, count: nx * nz)
+        var stack = [Int]()
+        for l in 0..<m.nl {
+            for i in 0..<(nx * nz) { label[i] = 0 }
+            var next: Int32 = 1
+            var removals = [Int]()
+            for start in 0..<(nx * nz) where label[start] == 0 && m.filled[l * nx * nz + start] {
+                var x0 = nx, x1 = -1, z0 = nz, z1 = -1
+                var cells = [Int]()
+                stack.append(start); label[start] = next
+                while let p = stack.popLast() {
+                    cells.append(p)
+                    let x = p % nx, z = p / nx
+                    x0 = min(x0, x); x1 = max(x1, x); z0 = min(z0, z); z1 = max(z1, z)
+                    for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                        let xx = x + dx, zz = z + dz
+                        if xx >= 0, zz >= 0, xx < nx, zz < nz, label[zz * nx + xx] == 0, m.filled[l * nx * nz + zz * nx + xx] {
+                            label[zz * nx + xx] = next; stack.append(zz * nx + xx)
+                        }
+                    }
+                }
+                next += 1
+                let w = Double(x1 - x0 + 1), d = Double(z1 - z0 + 1)
+                guard w >= 3, d >= 3 else { continue }
+                let cx = Double(x0 + x1) / 2, cz = Double(z0 + z1) / 2
+                for p in cells {
+                    let u = abs(Double(p % nx) - cx) / (w / 2), v = abs(Double(p / nx) - cz) / (d / 2)
+                    if pow(u, exponent) + pow(v, exponent) > 1.0 { removals.append(p) }
+                }
+            }
+            for p in removals { m.filled[l * nx * nz + p] = false }
+        }
+    }
+
     static let cellXZ = 8.0, cellY = 3.2
 
     struct ViewInfo {
@@ -170,6 +212,7 @@ public enum Reconstructor {
                 }
             }
         }
+        if settings.roundSections && hasA && hasB { roundSections(&model, exponent: settings.roundness) }
         // Couleurs : photo la mieux orientée vers la normale horizontale de la case.
         for l in 0..<nl {
             let Y = (Double(l) + 0.5) * cellY
