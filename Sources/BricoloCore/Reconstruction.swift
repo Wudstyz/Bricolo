@@ -1,0 +1,200 @@
+import Foundation
+
+/// Une photo détourée et l'angle de prise de vue (0 = face, 90 = côté droit, 180 = dos, 270 = côté gauche).
+public struct PhotoView: Sendable {
+    public var silhouette: Silhouette
+    public var angle: Int
+    public init(silhouette: Silhouette, angle: Int) { self.silhouette = silhouette; self.angle = angle }
+}
+
+public enum ScaleSpec: Sendable {
+    case heightCM(Double)
+    case widthCM(Double)
+    case studsWide(Int)
+}
+
+public struct ReconstructionSettings: Sendable {
+    public var scale: ScaleSpec = .studsWide(24)
+    /// profondeur relative à la largeur quand une seule direction est photographiée
+    public var depthRatio: Double = 0.6
+    public var maxCells = 2_500_000
+    public init() {}
+}
+
+/// Grille de cases 8 × 8 × 3,2 mm (1 tenon × 1 tenon × 1 plaque).
+public struct VoxelModel: Sendable {
+    public let nx: Int, nz: Int, nl: Int
+    public var filled: [Bool]
+    public var rgb: [RGB8]
+    public init(nx: Int, nz: Int, nl: Int) {
+        self.nx = nx; self.nz = nz; self.nl = nl
+        filled = [Bool](repeating: false, count: nx * nz * nl)
+        rgb = [RGB8](repeating: RGB8(r: 128, g: 128, b: 128), count: nx * nz * nl)
+    }
+    @inline(__always) public func idx(_ x: Int, _ z: Int, _ l: Int) -> Int { (l * nz + z) * nx + x }
+    @inline(__always) public func isFilled(_ x: Int, _ z: Int, _ l: Int) -> Bool {
+        x >= 0 && z >= 0 && l >= 0 && x < nx && z < nz && l < nl && filled[idx(x, z, l)]
+    }
+    public var count: Int { filled.reduce(0) { $0 + ($1 ? 1 : 0) } }
+}
+
+public enum ReconstructionError: Error { case noViews, tooSmall }
+
+public enum Reconstructor {
+    static let cellXZ = 8.0, cellY = 3.2
+
+    struct ViewInfo {
+        let sil: Silhouette
+        let cosT: Double, sinT: Double
+        let mmPerPx: Double
+        let cx: Double, bottom: Double
+        let sat: [Int32]     // intégrale : n, r, g, b (4 plans entrelacés)
+        let dist: [Float]?
+    }
+
+    public static func distanceTransform(_ mask: [Bool], w: Int, h: Int) -> [Float] {
+        let inf: Float = 1e6
+        var d = mask.map { $0 ? inf : 0 }
+        let s2: Float = 1.41421356
+        for y in 0..<h { for x in 0..<w where d[y * w + x] > 0 {
+            var v = d[y * w + x]
+            if x > 0 { v = min(v, d[y * w + x - 1] + 1) }
+            if y > 0 { v = min(v, d[(y - 1) * w + x] + 1)
+                if x > 0 { v = min(v, d[(y - 1) * w + x - 1] + s2) }
+                if x < w - 1 { v = min(v, d[(y - 1) * w + x + 1] + s2) } }
+            d[y * w + x] = v
+        } }
+        for y in stride(from: h - 1, through: 0, by: -1) { for x in stride(from: w - 1, through: 0, by: -1) where d[y * w + x] > 0 {
+            var v = d[y * w + x]
+            if x < w - 1 { v = min(v, d[y * w + x + 1] + 1) }
+            if y < h - 1 { v = min(v, d[(y + 1) * w + x] + 1)
+                if x < w - 1 { v = min(v, d[(y + 1) * w + x + 1] + s2) }
+                if x > 0 { v = min(v, d[(y + 1) * w + x - 1] + s2) } }
+            d[y * w + x] = v
+        } }
+        return d
+    }
+
+    static func integral(_ s: Silhouette) -> [Int32] {
+        let w = s.width + 1, h = s.height + 1
+        var t = [Int32](repeating: 0, count: w * h * 4)
+        for y in 1..<h { for x in 1..<w {
+            let m = s.mask[(y - 1) * s.width + x - 1]
+            let p = ((y - 1) * s.width + x - 1) * 4
+            let v: [Int32] = m ? [1, Int32(s.rgba[p]), Int32(s.rgba[p + 1]), Int32(s.rgba[p + 2])] : [0, 0, 0, 0]
+            for k in 0..<4 {
+                t[(y * w + x) * 4 + k] = v[k] + t[((y - 1) * w + x) * 4 + k] + t[(y * w + x - 1) * 4 + k] - t[((y - 1) * w + x - 1) * 4 + k]
+            }
+        } }
+        return t
+    }
+
+    static func sample(_ v: ViewInfo, px: Double, py: Double, halfW: Double, halfH: Double) -> RGB8? {
+        let w = v.sil.width, h = v.sil.height
+        let x0 = max(0, Int((px - halfW).rounded(.down))), x1 = min(w, Int((px + halfW).rounded(.up)) + 1)
+        let y0 = max(0, Int((py - halfH).rounded(.down))), y1 = min(h, Int((py + halfH).rounded(.up)) + 1)
+        if x1 <= x0 || y1 <= y0 { return nil }
+        let W = w + 1
+        func g(_ x: Int, _ y: Int, _ k: Int) -> Int { Int(v.sat[(y * W + x) * 4 + k]) }
+        var acc = [0, 0, 0, 0]
+        for k in 0..<4 { acc[k] = g(x1, y1, k) - g(x0, y1, k) - g(x1, y0, k) + g(x0, y0, k) }
+        if acc[0] == 0 { return nil }
+        return RGB8(r: UInt8(acc[1] / acc[0]), g: UInt8(acc[2] / acc[0]), b: UInt8(acc[3] / acc[0]))
+    }
+
+    public static func reconstruct(views: [PhotoView], settings: ReconstructionSettings) throws -> VoxelModel {
+        guard !views.isEmpty else { throw ReconstructionError.noViews }
+        let front = views.first { $0.angle % 180 == 0 } ?? views[0]
+        let ref = front.silhouette
+        let refW = Double(ref.bboxW), refH = Double(ref.bboxH)
+        let heightMM: Double
+        switch settings.scale {
+        case .heightCM(let cm): heightMM = cm * 10
+        case .widthCM(let cm): heightMM = cm * 10 * refH / refW
+        case .studsWide(let n): heightMM = Double(n) * cellXZ * refH / refW
+        }
+        var infos = [ViewInfo]()
+        for v in views {
+            let s = v.silhouette
+            let th = Double(v.angle) * .pi / 180
+            let mm = heightMM / Double(s.bboxH)
+            infos.append(ViewInfo(sil: s, cosT: cos(th), sinT: sin(th), mmPerPx: mm,
+                                  cx: Double(s.minX + s.maxX + 1) / 2, bottom: Double(s.maxY + 1), sat: integral(s), dist: nil))
+        }
+        func widthMM(_ i: ViewInfo) -> Double { Double(i.sil.bboxW) * i.mmPerPx }
+        let hasA = views.contains { $0.angle % 180 == 0 }, hasB = views.contains { $0.angle % 180 == 90 }
+        var extX = infos.enumerated().filter { views[$0.offset].angle % 180 == 0 }.map { widthMM($0.element) }.max() ?? 0
+        var extZ = infos.enumerated().filter { views[$0.offset].angle % 180 == 90 }.map { widthMM($0.element) }.max() ?? 0
+        if !hasB { extZ = extX * settings.depthRatio }
+        if !hasA { extX = extZ * settings.depthRatio }
+        var nx = max(1, Int((extX / cellXZ).rounded())), nz = max(1, Int((extZ / cellXZ).rounded()))
+        var nl = max(3, Int((heightMM / cellY).rounded()))
+        // Limite de taille : on réduit l'échelle si la grille dépasse le budget.
+        while nx * nz * nl > settings.maxCells && nx > 4 { nx -= 1; nz = max(1, Int(Double(nz) * Double(nx) / Double(nx + 1))); nl = max(3, nl * nx / (nx + 1)) }
+        guard nx >= 1, nl >= 3 else { throw ReconstructionError.tooSmall }
+
+        // Gonflage (profil en coussin) pour la direction non photographiée.
+        let inflateAxisIsZ = hasA && !hasB
+        let inflateAxisIsX = hasB && !hasA
+        let refIdx = views.firstIndex { $0.angle % 180 == (inflateAxisIsX ? 90 : 0) } ?? 0
+        let refInfo = infos[refIdx]
+        let distField = (inflateAxisIsZ || inflateAxisIsX) ? distanceTransform(refInfo.sil.mask, w: refInfo.sil.width, h: refInfo.sil.height) : []
+        let depthTotal = inflateAxisIsZ ? Double(nz) * cellXZ : Double(nx) * cellXZ
+
+        var model = VoxelModel(nx: nx, nz: nz, nl: nl)
+        let offX = Double(nx) / 2, offZ = Double(nz) / 2
+        for l in 0..<nl {
+            let Y = (Double(l) + 0.5) * cellY
+            for iz in 0..<nz {
+                let Z = (Double(iz) + 0.5 - offZ) * cellXZ
+                for ix in 0..<nx {
+                    let X = (Double(ix) + 0.5 - offX) * cellXZ
+                    var ok = true
+                    for v in infos {
+                        let u = X * v.cosT - Z * v.sinT
+                        let px = v.cx + u / v.mmPerPx, py = v.bottom - Y / v.mmPerPx
+                        if !v.sil.inside(Int(px.rounded(.down)), Int(py.rounded(.down))) { ok = false; break }
+                    }
+                    if ok && (inflateAxisIsZ || inflateAxisIsX) {
+                        let v = refInfo
+                        let u = X * v.cosT - Z * v.sinT
+                        let px = Int((v.cx + u / v.mmPerPx).rounded(.down)), py = Int((v.bottom - Y / v.mmPerPx).rounded(.down))
+                        let d = Double(distField[py * v.sil.width + px]) * v.mmPerPx
+                        let R = depthTotal / 2
+                        let t = min(1, d / R)
+                        let half = max(cellXZ / 2, R * (1 - (1 - t) * (1 - t)).squareRoot())
+                        let off = inflateAxisIsZ ? abs(Z) : abs(X)
+                        if off > half { ok = false }
+                    }
+                    if ok { model.filled[model.idx(ix, iz, l)] = true }
+                }
+            }
+        }
+        // Couleurs : photo la mieux orientée vers la normale horizontale de la case.
+        for l in 0..<nl {
+            let Y = (Double(l) + 0.5) * cellY
+            for iz in 0..<nz {
+                let Z = (Double(iz) + 0.5 - offZ) * cellXZ
+                for ix in 0..<nx where model.filled[model.idx(ix, iz, l)] {
+                    let X = (Double(ix) + 0.5 - offX) * cellXZ
+                    var nxv = 0.0, nzv = 0.0
+                    if !model.isFilled(ix - 1, iz, l) { nxv -= 1 }
+                    if !model.isFilled(ix + 1, iz, l) { nxv += 1 }
+                    if !model.isFilled(ix, iz - 1, l) { nzv -= 1 }
+                    if !model.isFilled(ix, iz + 1, l) { nzv += 1 }
+                    var bestIdx = 0, bestDot = -Double.infinity
+                    for (i, v) in infos.enumerated() {
+                        let dot = nxv * v.sinT + nzv * v.cosT
+                        if dot > bestDot + 1e-9 { bestDot = dot; bestIdx = i }
+                    }
+                    let v = infos[bestIdx]
+                    let u = X * v.cosT - Z * v.sinT
+                    let px = v.cx + u / v.mmPerPx, py = v.bottom - Y / v.mmPerPx
+                    let hw = max(1.0, 4 / v.mmPerPx), hh = max(1.0, 1.6 / v.mmPerPx)
+                    if let c = sample(v, px: px, py: py, halfW: hw, halfH: hh) { model.rgb[model.idx(ix, iz, l)] = c }
+                }
+            }
+        }
+        return model
+    }
+}
