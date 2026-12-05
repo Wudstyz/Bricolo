@@ -39,7 +39,7 @@ final class AppModel: ObservableObject {
     let db: PartsDatabase?
     @Published var slots = [0, 90, 180, 270].map { PhotoSlot(id: $0) }
     @Published var scaleMode: ScaleMode = .studs
-    @Published var scaleValue = 24.0
+    @Published var scaleValue = 40.0
     @Published var depthPct = 60.0
     @Published var roundVolumes = true
     @Published var useNeural = true

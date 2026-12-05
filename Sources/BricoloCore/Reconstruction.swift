@@ -181,22 +181,31 @@ public enum Reconstructor {
         return seen
     }
 
-    /// Adoucit le bruit de couleur (ombrages dessinés, anticrénelage) : moyenne pondérée avec les voisines pleines.
-    static func denoiseColors(_ m: inout VoxelModel, passes: Int = 2) {
+    /// Filtre bilatéral 3D : chaque case prend la moyenne de ses 26 voisines pleines dont la couleur est proche
+    /// (distance Lab < `threshold`). Les zones homogènes (vêtement ombré, chapeau) deviennent uniformes ;
+    /// les contours nets (yeux, bordures) ne sont pas mélangés.
+    static func denoiseColors(_ m: inout VoxelModel, passes: Int = 3, threshold: Double = 24) {
         let nx = m.nx, nz = m.nz, nl = m.nl
+        let t2 = threshold * threshold
         for _ in 0..<passes {
+            let labs = m.rgb.map { $0.lab }
             var out = m.rgb
             for l in 0..<nl { for z in 0..<nz { for x in 0..<nx {
                 let i = (l * nz + z) * nx + x
                 guard m.filled[i] else { continue }
-                var r = Double(m.rgb[i].r) * 2, g = Double(m.rgb[i].g) * 2, b = Double(m.rgb[i].b) * 2, w = 2.0
-                for (dx, dz, dl) in [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)] {
+                var r = 0.0, g = 0.0, b = 0.0, w = 0.0
+                for dl in -1...1 { for dz in -1...1 { for dx in -1...1 {
                     let X = x + dx, Z = z + dz, L = l + dl
                     guard X >= 0, Z >= 0, L >= 0, X < nx, Z < nz, L < nl else { continue }
                     let j = (L * nz + Z) * nx + X
-                    if m.filled[j] { r += Double(m.rgb[j].r); g += Double(m.rgb[j].g); b += Double(m.rgb[j].b); w += 1 }
-                }
-                out[i] = RGB8(r: UInt8(r / w), g: UInt8(g / w), b: UInt8(b / w))
+                    guard m.filled[j] else { continue }
+                    let d = labs[i].distance2(labs[j])
+                    if d < t2 {
+                        let wt = 1 - d / t2 + (j == i ? 1 : 0)
+                        r += Double(m.rgb[j].r) * wt; g += Double(m.rgb[j].g) * wt; b += Double(m.rgb[j].b) * wt; w += wt
+                    }
+                } } }
+                if w > 0 { out[i] = RGB8(r: UInt8(r / w), g: UInt8(g / w), b: UInt8(b / w)) }
             } } }
             m.rgb = out
         }
