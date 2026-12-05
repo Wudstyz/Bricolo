@@ -114,3 +114,9 @@ Object alone on a plain background, soft light, camera far from the object (zoom
 ## Licences and credits
 
 Code: © Wudstyz. LDraw parts library under CC BY 4.0 (ldraw.org). Rebrickable data (rebrickable.com). Bricolo is an independent project, not affiliated with the LEGO® Group. See [NOTICE.md](NOTICE.md).
+
+## Reconstruction par réseau de neurones / Neural reconstruction
+
+**FR** — Sans modèle, Bricolo déduit le volume des silhouettes (fiable pour des formes simples, mais les parties fines comme un éventail deviennent des dalles). Avec les deux modèles Core ML dérivés de [TripoSR](https://github.com/VAST-AI-Research/TripoSR) (licence MIT, ~0,8 Go), un réseau devine la forme 3D complète depuis la vue de face : têtes rondes, éventails fins, ailes. Tout reste local et hors-ligne. Les photos servent ensuite aux couleurs. Pour générer les modèles : `python tools/convert_triposr.py <dossier TripoSR> <sortie>` (prérequis dans l'en-tête du script), puis copier `TripoEncoder.mlpackage` et `TripoDecoder.mlpackage` dans `~/Library/Application Support/Bricolo/Models/` (ou `BRICOLO_MODELS`). Le premier lancement compile les modèles, ce qui prend un moment.
+
+**EN** — Without the models, Bricolo infers the volume from silhouettes (fine for simple shapes, but thin parts such as a fan become slabs). With the two Core ML models derived from [TripoSR](https://github.com/VAST-AI-Research/TripoSR) (MIT licence, ~0.8 GB), a network infers the full 3D shape from the front view: round heads, thin fans, wings. Everything stays local and offline; the photos then provide the colours. To build the models: `python tools/convert_triposr.py <TripoSR folder> <output>` (prerequisites in the script header), then copy `TripoEncoder.mlpackage` and `TripoDecoder.mlpackage` to `~/Library/Application Support/Bricolo/Models/` (or set `BRICOLO_MODELS`). The first launch compiles the models, which takes a while.

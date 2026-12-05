@@ -22,6 +22,8 @@ public struct ReconstructionSettings: Sendable {
     public var roundSections = true
     /// 2 = ellipse parfaite ; plus grand = plus carré.
     public var roundness = 2.3
+    /// Reconstruction par réseau de neurones quand les modèles sont installés.
+    public var useNeural = true
     public init() {}
 }
 
@@ -144,6 +146,108 @@ public enum Reconstructor {
         return RGB8(r: UInt8(acc[1] / acc[0]), g: UInt8(acc[2] / acc[0]), b: UInt8(acc[3] / acc[0]))
     }
 
+    /// Couleurs : photo la mieux orientée vers la normale horizontale de la case. Les cases que
+    /// aucune photo n'éclaire gardent leur couleur actuelle.
+    @discardableResult
+    static func colorize(_ model: inout VoxelModel, infos: [ViewInfo], minDot: Double = -.infinity) -> [Bool] {
+        var seen = [Bool](repeating: false, count: model.nx * model.nz * model.nl)
+        let nx = model.nx, nz = model.nz, nl = model.nl
+        let offX = Double(nx) / 2, offZ = Double(nz) / 2
+        for l in 0..<nl {
+            let Y = (Double(l) + 0.5) * cellY
+            for iz in 0..<nz {
+                let Z = (Double(iz) + 0.5 - offZ) * cellXZ
+                for ix in 0..<nx where model.filled[model.idx(ix, iz, l)] {
+                    let X = (Double(ix) + 0.5 - offX) * cellXZ
+                    var nxv = 0.0, nzv = 0.0
+                    if !model.isFilled(ix - 1, iz, l) { nxv -= 1 }
+                    if !model.isFilled(ix + 1, iz, l) { nxv += 1 }
+                    if !model.isFilled(ix, iz - 1, l) { nzv -= 1 }
+                    if !model.isFilled(ix, iz + 1, l) { nzv += 1 }
+                    var bestIdx = 0, bestDot = -Double.infinity
+                    for (i, v) in infos.enumerated() {
+                        let dot = nxv * v.sinT + nzv * v.cosT
+                        if dot > bestDot + 1e-9 { bestDot = dot; bestIdx = i }
+                    }
+                    if bestDot < minDot { continue }
+                    let v = infos[bestIdx]
+                    let u = X * v.cosT - Z * v.sinT
+                    let px = v.cx + u / v.mmPerPx, py = v.bottom - Y / v.mmPerPx
+                    let hw = max(1.0, 4 / v.mmPerPx), hh = max(1.0, 1.6 / v.mmPerPx)
+                    if let c = sample(v, px: px, py: py, halfW: hw, halfH: hh) { model.rgb[model.idx(ix, iz, l)] = c; seen[model.idx(ix, iz, l)] = true }
+                }
+            }
+        }
+        return seen
+    }
+
+    /// Adoucit le bruit de couleur (ombrages dessinés, anticrénelage) : moyenne pondérée avec les voisines pleines.
+    static func denoiseColors(_ m: inout VoxelModel, passes: Int = 2) {
+        let nx = m.nx, nz = m.nz, nl = m.nl
+        for _ in 0..<passes {
+            var out = m.rgb
+            for l in 0..<nl { for z in 0..<nz { for x in 0..<nx {
+                let i = (l * nz + z) * nx + x
+                guard m.filled[i] else { continue }
+                var r = Double(m.rgb[i].r) * 2, g = Double(m.rgb[i].g) * 2, b = Double(m.rgb[i].b) * 2, w = 2.0
+                for (dx, dz, dl) in [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)] {
+                    let X = x + dx, Z = z + dz, L = l + dl
+                    guard X >= 0, Z >= 0, L >= 0, X < nx, Z < nz, L < nl else { continue }
+                    let j = (L * nz + Z) * nx + X
+                    if m.filled[j] { r += Double(m.rgb[j].r); g += Double(m.rgb[j].g); b += Double(m.rgb[j].b); w += 1 }
+                }
+                out[i] = RGB8(r: UInt8(r / w), g: UInt8(g / w), b: UInt8(b / w))
+            } } }
+            m.rgb = out
+        }
+    }
+
+    /// Les cases que aucune photo ne voit prennent la couleur de la case colorée la plus proche
+    /// (le réseau invente des teintes pastel peu fiables : mieux vaut prolonger les vraies couleurs).
+    static func propagateColors(_ m: inout VoxelModel, seen: [Bool]) {
+        var done = seen, queue = [Int](), head = 0
+        for i in 0..<seen.count where seen[i] && m.filled[i] { queue.append(i) }
+        guard !queue.isEmpty else { return }
+        let nx = m.nx, nz = m.nz, nl = m.nl
+        while head < queue.count {
+            let i = queue[head]; head += 1
+            let x = i % nx, z = (i / nx) % nz, l = i / (nx * nz)
+            for (dx, dz, dl) in [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)] {
+                let X = x + dx, Z = z + dz, L = l + dl
+                guard X >= 0, Z >= 0, L >= 0, X < nx, Z < nz, L < nl else { continue }
+                let j = (L * nz + Z) * nx + X
+                if m.filled[j] && !done[j] { done[j] = true; m.rgb[j] = m.rgb[i]; queue.append(j) }
+            }
+        }
+    }
+
+    /// Reconstruction par réseau de neurones (voir `NeuralShape`) ; les photos ne servent qu'aux couleurs.
+    public static func reconstructNeural(views: [PhotoView], settings: ReconstructionSettings, net: NeuralShape,
+                                         progress: ((Double) -> Void)? = nil) throws -> VoxelModel {
+        guard !views.isEmpty else { throw ReconstructionError.noViews }
+        let front = views.first { $0.angle == 0 } ?? views[0]
+        let ref = front.silhouette
+        let refW = Double(ref.bboxW), refH = Double(ref.bboxH)
+        let heightMM: Double
+        switch settings.scale {
+        case .heightCM(let cm): heightMM = cm * 10
+        case .widthCM(let cm): heightMM = cm * 10 * refH / refW
+        case .studsWide(let n): heightMM = Double(n) * cellXZ * refH / refW
+        }
+        var (model, _) = try net.voxels(from: ref, heightMM: heightMM, cellXZ: cellXZ, cellY: cellY, maxCells: settings.maxCells, progress: progress)
+        var infos = [ViewInfo]()
+        for v in views {
+            let s = v.silhouette, th = Double(v.angle) * .pi / 180
+            infos.append(ViewInfo(sil: s, cosT: cos(th), sinT: sin(th), mmPerPx: heightMM / Double(s.bboxH),
+                                  cx: Double(s.minX + s.maxX + 1) / 2, bottom: Double(s.maxY + 1), sat: integral(s), dist: nil))
+        }
+        // La photo ne colorie que les cases qu'elle voit réellement : on ne repeint pas ce qui est hors de sa silhouette.
+        let seen = colorize(&model, infos: infos, minDot: 0.3)
+        propagateColors(&model, seen: seen)
+        denoiseColors(&model)
+        return model
+    }
+
     public static func reconstruct(views: [PhotoView], settings: ReconstructionSettings) throws -> VoxelModel {
         guard !views.isEmpty else { throw ReconstructionError.noViews }
         let front = views.first { $0.angle % 180 == 0 } ?? views[0]
@@ -213,31 +317,7 @@ public enum Reconstructor {
             }
         }
         if settings.roundSections && hasA && hasB { roundSections(&model, exponent: settings.roundness) }
-        // Couleurs : photo la mieux orientée vers la normale horizontale de la case.
-        for l in 0..<nl {
-            let Y = (Double(l) + 0.5) * cellY
-            for iz in 0..<nz {
-                let Z = (Double(iz) + 0.5 - offZ) * cellXZ
-                for ix in 0..<nx where model.filled[model.idx(ix, iz, l)] {
-                    let X = (Double(ix) + 0.5 - offX) * cellXZ
-                    var nxv = 0.0, nzv = 0.0
-                    if !model.isFilled(ix - 1, iz, l) { nxv -= 1 }
-                    if !model.isFilled(ix + 1, iz, l) { nxv += 1 }
-                    if !model.isFilled(ix, iz - 1, l) { nzv -= 1 }
-                    if !model.isFilled(ix, iz + 1, l) { nzv += 1 }
-                    var bestIdx = 0, bestDot = -Double.infinity
-                    for (i, v) in infos.enumerated() {
-                        let dot = nxv * v.sinT + nzv * v.cosT
-                        if dot > bestDot + 1e-9 { bestDot = dot; bestIdx = i }
-                    }
-                    let v = infos[bestIdx]
-                    let u = X * v.cosT - Z * v.sinT
-                    let px = v.cx + u / v.mmPerPx, py = v.bottom - Y / v.mmPerPx
-                    let hw = max(1.0, 4 / v.mmPerPx), hh = max(1.0, 1.6 / v.mmPerPx)
-                    if let c = sample(v, px: px, py: py, halfW: hw, halfH: hh) { model.rgb[model.idx(ix, iz, l)] = c }
-                }
-            }
-        }
+        colorize(&model, infos: infos)
         return model
     }
 }

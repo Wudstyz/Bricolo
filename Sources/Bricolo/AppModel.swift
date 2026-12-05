@@ -42,6 +42,8 @@ final class AppModel: ObservableObject {
     @Published var scaleValue = 24.0
     @Published var depthPct = 60.0
     @Published var roundVolumes = true
+    @Published var useNeural = true
+    var neuralAvailable: Bool { NeuralShape.isAvailable }
     @Published var segmentation: SegmentationMethod = .auto { didSet { if oldValue != segmentation { reprocessAll() } } }
     @Published var tolerance = 48.0
     @Published var lego = LegoSettings()
@@ -77,6 +79,17 @@ final class AppModel: ObservableObject {
                                     partsOf: { Manual.partsList(for: r, db: db, only: $0) })
                     exit(0)
                 }
+                if let dir = ProcessInfo.processInfo.environment["BRICOLO_SHOTS"], let sc = self.scene {
+                    var tiles = [NSImage]()
+                    for az in [0.0, 90, 180, 270] { sc.orbit(azimuth: az); if let im = sc.snapshot(size: CGSize(width: 500, height: 640)) { tiles.append(im) } }
+                    let sheet = NSImage(size: CGSize(width: 2000, height: 640))
+                    sheet.lockFocus(); for (i, t) in tiles.enumerated() { t.draw(in: NSRect(x: i * 500, y: 0, width: 500, height: 640)) }; sheet.unlockFocus()
+                    if let tiff = sheet.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff), let png = rep.representation(using: .png, properties: [:]) {
+                        try? png.write(to: URL(fileURLWithPath: dir))
+                    }
+                    exit(0)
+                }
+                if let az = ProcessInfo.processInfo.environment["BRICOLO_AZ"].flatMap(Double.init) { self.scene?.orbit(azimuth: az) }
                 if let t = ProcessInfo.processInfo.environment["BRICOLO_TAB"], let tab = ResultTab(rawValue: t) { self.tab = tab }
                 if let st = ProcessInfo.processInfo.environment["BRICOLO_STEP"], let n = Int(st) { self.currentStep = min(n, self.steps.count - 1) }
             }
@@ -188,11 +201,21 @@ final class AppModel: ObservableObject {
         }
         rs.depthRatio = depthPct / 100
         rs.roundSections = roundVolumes
+        let wantNeural = useNeural && NeuralShape.isAvailable
         let ls = lego
         phase = .working(0.02, L.t("Reconstruction du volume", "Rebuilding the volume")); playing = false
         Task.detached(priority: .userInitiated) {
             do {
-                let vox = try Reconstructor.reconstruct(views: views, settings: rs)
+                var voxOpt: VoxelModel?
+                if wantNeural {
+                    await MainActor.run { self.phase = .working(0.03, L.t("Chargement du réseau (la première fois, cela prend un moment)", "Loading the network (the first time takes a while)")) }
+                    do {
+                        let net = try NeuralShape()
+                        await MainActor.run { self.phase = .working(0.2, L.t("Le réseau devine la forme 3D", "The network is inferring the 3D shape")) }
+                        voxOpt = try Reconstructor.reconstructNeural(views: views, settings: rs, net: net)
+                    } catch { voxOpt = nil }
+                }
+                let vox = try voxOpt ?? Reconstructor.reconstruct(views: views, settings: rs)
                 if vox.count == 0 { throw ReconstructionError.tooSmall }
                 let model = Legolizer.run(model: vox, db: db, settings: ls) { p, msg in
                     Task { @MainActor in self.phase = .working(p, msg) }

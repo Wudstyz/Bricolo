@@ -85,7 +85,14 @@ struct Sidebar: View {
                     }
                     HStack { Text(L.t("Lissage des couleurs", "Colour smoothing")).font(.caption)
                         Slider(value: Binding(get: { Double(m.lego.colorSmoothing) }, set: { m.lego.colorSmoothing = Int($0) }), in: 0...3, step: 1) }
+                    if m.neuralAvailable {
+                        Toggle(L.t("Forme devinée par le réseau", "Shape inferred by the network"), isOn: $m.useNeural)
+                    } else {
+                        Text(L.t("Réseau 3D non installé : volume déduit des silhouettes (voir le README).", "3D network not installed: volume inferred from silhouettes (see the README)."))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                     Toggle(L.t("Arrondir les volumes", "Round the volumes"), isOn: $m.roundVolumes)
+                        .disabled(m.neuralAvailable && m.useNeural)
                     Picker(L.t("Intérieur", "Inside"), selection: $m.lego.hollow) {
                         Text(L.t("Plein", "Solid")).tag(0); Text(L.t("Creux (coque 1)", "Hollow (shell 1)")).tag(1); Text(L.t("Creux (coque 2)", "Hollow (shell 2)")).tag(2)
                     }

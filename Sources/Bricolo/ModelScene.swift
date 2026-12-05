@@ -123,6 +123,13 @@ final class ModelScene {
         scene.rootNode.addChildNode(cameraNode)
     }
 
+    /// Place la caméra autour du modèle (azimut en degrés, 0 = position initiale).
+    func orbit(azimuth: Double, elevation: Double = 0.25) {
+        let a = azimuth * .pi / 180, r = Double(radius)
+        cameraNode.position = SCNVector3(center.x + CGFloat(sin(a) * r), center.y + CGFloat(elevation * r), center.z + CGFloat(cos(a) * r))
+        cameraNode.look(at: center)
+    }
+
     func resetCamera() {
         cameraNode.position = SCNVector3(center.x + radius * 0.25, center.y + radius * 0.25, center.z + radius * 1.0)
         cameraNode.look(at: center)
