@@ -170,6 +170,11 @@ public final class PixalRunner: @unchecked Sendable {
 
     /// Lance le moteur et retourne l'occupation. `progress` reçoit (0…1, message).
     public func occupancy(for views: [PhotoView], seed: Int = 42, progress: @escaping @Sendable (Double, String) -> Void) throws -> PixalOccupancy {
+        // Banc d'essai : occupation déjà calculée (BRICOLO_COORDS=fichier) pour itérer sur les couleurs sans relancer le réseau.
+        if let c = ProcessInfo.processInfo.environment["BRICOLO_COORDS"], let d = try? Data(contentsOf: URL(fileURLWithPath: c)), d.count > 8 {
+            let ints: [Int32] = d.withUnsafeBytes { Array($0.bindMemory(to: Int32.self)) }
+            let n = Int(ints[0]); return PixalOccupancy(res: Int(ints[1]), coords: Array(ints[2..<(2 + n * 3)]))
+        }
         let multi = views.count >= 4 && Set(views.map { $0.angle }).isSuperset(of: [0, 90, 180, 270])
         let pack: PixalInstall.Pack = multi ? .multi : .single
         guard let helper = PixalInstall.helper, PixalInstall.isInstalled(pack) else { throw PixalError.notInstalled }
@@ -305,6 +310,7 @@ extension Reconstructor {
         let seen = colorize(&model, infos: infos, minDot: views.count >= 3 ? 0.3 : -.infinity)
         propagateColors(&model, seen: seen)
         denoiseColors(&model)
+        posterizeColors(&model, clusters: settings.colorClusters)
         return model
     }
 }
