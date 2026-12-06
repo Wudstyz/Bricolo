@@ -7,6 +7,10 @@ APP=build/Bricolo.app
 rm -rf "$APP"; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp .build/release/Bricolo "$APP/Contents/MacOS/Bricolo"
 cp Resources/parts.sqlite "$APP/Contents/Resources/"
+# Moteur Pixal3D (voir tools/build_pixal3d.sh) : embarqué s'il a été compilé.
+if [ -x build/pixal3d-helper/trellis-cli ]; then
+  mkdir -p "$APP/Contents/Helpers"; cp -R build/pixal3d-helper "$APP/Contents/Helpers/pixal3d"
+fi
 ICON=build/icon
 rm -rf $ICON.iconset; mkdir -p $ICON.iconset
 swift tools/make_icon.swift $ICON.png

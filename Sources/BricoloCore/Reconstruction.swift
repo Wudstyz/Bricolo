@@ -22,7 +22,7 @@ public struct ReconstructionSettings: Sendable {
     public var roundSections = true
     /// 2 = ellipse parfaite ; plus grand = plus carré.
     public var roundness = 2.3
-    /// Reconstruction par réseau de neurones quand les modèles sont installés.
+    /// Reconstruction par réseau (Pixal3D) quand les poids sont installés.
     public var useNeural = true
     public init() {}
 }
@@ -228,33 +228,6 @@ public enum Reconstructor {
                 if m.filled[j] && !done[j] { done[j] = true; m.rgb[j] = m.rgb[i]; queue.append(j) }
             }
         }
-    }
-
-    /// Reconstruction par réseau de neurones (voir `NeuralShape`) ; les photos ne servent qu'aux couleurs.
-    public static func reconstructNeural(views: [PhotoView], settings: ReconstructionSettings, net: NeuralShape,
-                                         progress: ((Double) -> Void)? = nil) throws -> VoxelModel {
-        guard !views.isEmpty else { throw ReconstructionError.noViews }
-        let front = views.first { $0.angle == 0 } ?? views[0]
-        let ref = front.silhouette
-        let refW = Double(ref.bboxW), refH = Double(ref.bboxH)
-        let heightMM: Double
-        switch settings.scale {
-        case .heightCM(let cm): heightMM = cm * 10
-        case .widthCM(let cm): heightMM = cm * 10 * refH / refW
-        case .studsWide(let n): heightMM = Double(n) * cellXZ * refH / refW
-        }
-        var (model, _) = try net.voxels(from: ref, heightMM: heightMM, cellXZ: cellXZ, cellY: cellY, maxCells: settings.maxCells, progress: progress)
-        var infos = [ViewInfo]()
-        for v in views {
-            let s = v.silhouette, th = Double(v.angle) * .pi / 180
-            infos.append(ViewInfo(sil: s, cosT: cos(th), sinT: sin(th), mmPerPx: heightMM / Double(s.bboxH),
-                                  cx: Double(s.minX + s.maxX + 1) / 2, bottom: Double(s.maxY + 1), sat: integral(s), dist: nil))
-        }
-        // La photo ne colorie que les cases qu'elle voit réellement : on ne repeint pas ce qui est hors de sa silhouette.
-        let seen = colorize(&model, infos: infos, minDot: 0.3)
-        propagateColors(&model, seen: seen)
-        denoiseColors(&model)
-        return model
     }
 
     public static func reconstruct(views: [PhotoView], settings: ReconstructionSettings) throws -> VoxelModel {

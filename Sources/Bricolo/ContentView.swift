@@ -85,14 +85,24 @@ struct Sidebar: View {
                     }
                     HStack { Text(L.t("Lissage des couleurs", "Colour smoothing")).font(.caption)
                         Slider(value: Binding(get: { Double(m.lego.colorSmoothing) }, set: { m.lego.colorSmoothing = Int($0) }), in: 0...3, step: 1) }
-                    if m.neuralAvailable {
-                        Toggle(L.t("Forme devinée par le réseau", "Shape inferred by the network"), isOn: $m.useNeural)
+                    if m.pixalReady {
+                        Toggle(L.t("Forme devinée par le réseau (Pixal3D)", "Shape inferred by the network (Pixal3D)"), isOn: $m.useNeural)
+                    } else if let inst = m.installing {
+                        VStack(alignment: .leading, spacing: 3) {
+                            ProgressView(value: inst.0)
+                            Text(L.t("Téléchargement du modèle… ", "Downloading the model… ") + "\(Int(inst.0 * 100)) %").font(.caption).foregroundStyle(.secondary)
+                        }
                     } else {
-                        Text(L.t("Réseau 3D non installé : volume déduit des silhouettes (voir le README).", "3D network not installed: volume inferred from silhouettes (see the README)."))
-                            .font(.caption).foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(m.pixalPitch).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            if m.pixalHelperPresent {
+                                Button(L.t("Télécharger le modèle", "Download the model")) { m.installPixal() }.controlSize(.small)
+                            }
+                            if let e = m.installError { Text(e).font(.caption).foregroundStyle(.red) }
+                        }
                     }
                     Toggle(L.t("Arrondir les volumes", "Round the volumes"), isOn: $m.roundVolumes)
-                        .disabled(m.neuralAvailable && m.useNeural)
+                        .disabled(m.pixalReady && m.useNeural)
                     Picker(L.t("Intérieur", "Inside"), selection: $m.lego.hollow) {
                         Text(L.t("Plein", "Solid")).tag(0); Text(L.t("Creux (coque 1)", "Hollow (shell 1)")).tag(1); Text(L.t("Creux (coque 2)", "Hollow (shell 2)")).tag(2)
                     }

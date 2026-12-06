@@ -1,0 +1,32 @@
+diff --git a/src/trellis_cli.cpp b/src/trellis_cli.cpp
+index eb5a91f..a1895c6 100644
+--- a/src/trellis_cli.cpp
++++ b/src/trellis_cli.cpp
+@@ -426,6 +426,13 @@ int trellis_run_mv(const trellis::TrellisParams& cfg) {
+       cond_lap("load shape_dec");
+       hr_coords = trellis::shape_upsample(m, lr_dn, coords); m.free(); }
+     cond_lap("shape_upsample (decoder stages, coords only)");
++    if (const char* dc = getenv("TRELLIS_DUMP_COORDS")) {   // Bricolo : occupation res512 seule, sans cascade 1024 ni maillage
++        FILE* f = fopen(dc, "wb");
++        if (f) { int n = (int)hr_coords.size(), res = 512; fwrite(&n, 4, 1, f); fwrite(&res, 4, 1, f);
++                 for (auto& c : hr_coords) { int xyz[3] = {c[0], c[1], c[2]}; fwrite(xyz, 4, 3, f); } fclose(f); }
++        printf("[bricolo] dumped %d coords @res512 -> %s\n", (int)hr_coords.size(), dc);
++        return f ? 0 : 1;
++    }
+     int hr_res = cfg.hr_res;
+     vector<std::array<int,3>> shc;
+     for (;;) {
+@@ -975,6 +982,13 @@ int trellis_run(const trellis::TrellisParams& cfg) {
+         vector<std::array<int,3>> hr_coords;
+         { trellis::Model m = trellis::Model::load(M + "/shape_dec.gguf", gpu);
+           hr_coords = trellis::shape_upsample(m, lr_dn, coords); m.free(); }
++        if (const char* dc = getenv("TRELLIS_DUMP_COORDS")) {   // Bricolo : occupation res512 seule, sans cascade 1024 ni maillage
++            FILE* f = fopen(dc, "wb");
++            if (f) { int n = (int)hr_coords.size(), res = 512; fwrite(&n, 4, 1, f); fwrite(&res, 4, 1, f);
++                     for (auto& c : hr_coords) { int xyz[3] = {c[0], c[1], c[2]}; fwrite(xyz, 4, 3, f); } fclose(f); }
++            printf("[bricolo] dumped %d coords @res512 -> %s\n", (int)hr_coords.size(), dc);
++            return f ? 0 : 1;
++        }
+         // (3) quantize res512 -> res(hr_res//16) with the reference's adaptive token-budget backoff
+         //     (sample_shape_slat_cascade): start at hr_target, step -128 toward the 1024 floor while
+         //     the unique token count would exceed max_num_tokens. grid = hr_res//16 is integral since

@@ -43,7 +43,30 @@ final class AppModel: ObservableObject {
     @Published var depthPct = 60.0
     @Published var roundVolumes = true
     @Published var useNeural = true
-    var neuralAvailable: Bool { NeuralShape.isAvailable }
+    var pixalViewCount: Int { Set(usableViews.map { $0.angle }).isSuperset(of: [0, 90, 180, 270]) ? 4 : 1 }
+    var pixalPack: PixalInstall.Pack { PixalInstall.pack(forViews: pixalViewCount) }
+    var pixalReady: Bool { PixalInstall.isReady(forViews: pixalViewCount) }
+    var pixalHelperPresent: Bool { PixalInstall.helper != nil }
+    var pixalPitch: String {
+        guard pixalHelperPresent else { return L.t("Réseau 3D non installé : volume déduit des silhouettes (voir le README).", "3D network not installed: volume inferred from silhouettes (see the README).") }
+        let gb = String(format: "%.1f", Double(pixalPack.totalBytes) / 1e9)
+        return L.t("Un réseau 3D (Pixal3D, MIT) devine la forme complète, éventails et ailes compris. Poids à télécharger une seule fois : \(gb) Go (\(pixalPack.title)).",
+                   "A 3D network (Pixal3D, MIT) infers the full shape, fans and wings included. Weights are downloaded once: \(gb) GB (\(pixalPack.title)).")
+    }
+    @Published var installing: (Double, String)? = nil
+    @Published var installError: String? = nil
+    private var runner: PixalRunner?
+    func installPixal() {
+        let pack = pixalPack
+        installError = nil; installing = (0, "")
+        Task {
+            do {
+                try await PixalInstall.download(pack) { f, name in Task { @MainActor in self.installing = (f, name) } }
+                installing = nil
+            } catch { installing = nil; installError = error.localizedDescription }
+        }
+    }
+    func cancelGeneration() { runner?.cancel() }
     @Published var segmentation: SegmentationMethod = .auto { didSet { if oldValue != segmentation { reprocessAll() } } }
     @Published var tolerance = 48.0
     @Published var lego = LegoSettings()
@@ -201,19 +224,22 @@ final class AppModel: ObservableObject {
         }
         rs.depthRatio = depthPct / 100
         rs.roundSections = roundVolumes
-        let wantNeural = useNeural && NeuralShape.isAvailable
+        let wantNeural = useNeural && pixalReady
+        let pr = PixalRunner(); runner = pr
         let ls = lego
         phase = .working(0.02, L.t("Reconstruction du volume", "Rebuilding the volume")); playing = false
         Task.detached(priority: .userInitiated) {
             do {
                 var voxOpt: VoxelModel?
                 if wantNeural {
-                    await MainActor.run { self.phase = .working(0.03, L.t("Chargement du réseau (la première fois, cela prend un moment)", "Loading the network (the first time takes a while)")) }
                     do {
-                        let net = try NeuralShape()
-                        await MainActor.run { self.phase = .working(0.2, L.t("Le réseau devine la forme 3D", "The network is inferring the 3D shape")) }
-                        voxOpt = try Reconstructor.reconstructNeural(views: views, settings: rs, net: net)
-                    } catch { voxOpt = nil }
+                        voxOpt = try Reconstructor.reconstructPixal(views: views, settings: rs, runner: pr) { f, msg in
+                            Task { @MainActor in self.phase = .working(f * 0.8, msg) }
+                        }
+                    } catch PixalError.cancelled {
+                        await MainActor.run { self.phase = .idle }
+                        return
+                    } catch { print("Pixal3D : \(error)"); voxOpt = nil }
                 }
                 let vox = try voxOpt ?? Reconstructor.reconstruct(views: views, settings: rs)
                 if vox.count == 0 { throw ReconstructionError.tooSmall }
