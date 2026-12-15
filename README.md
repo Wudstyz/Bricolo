@@ -15,6 +15,9 @@
 - Vérification de solidité : aucune pièce flottante (piliers de liaison ou suppression), score de solidité et de décalage des joints.
 - **Visualisateur de couches** : curseur, lecture animée, « couche seule », pièces de chaque étape.
 - Exports : **manuel PDF**, **LDraw (.ldr)** (Studio, LeoCAD…), **liste de pièces CSV** (avec références d'éléments).
+- **Onglet Modèle 3D** : un fichier OBJ, STL ou PLY (couleurs, textures et couleurs de sommets reprises) devient un plan de briques, enregistré dans la bibliothèque.
+- **Onglet Notices LEGO** : index des sets (Rebrickable) et téléchargement des notices officielles depuis lego.com, sans les redistribuer.
+- **Bibliothèque** des créations, rendu des briques plus net et interface modernisée.
 - Interface en français et en anglais (suit la langue du système).
 
 ## Base de données
@@ -29,6 +32,10 @@
 Elle contient le catalogue Rebrickable complet (≈ 65 000 références, 275 couleurs, ≈ 115 000 éléments, ≈ 37 000 relations) et, pour les pièces que le moteur sait poser (briques et plaques rectangulaires, 57 références), la géométrie validée sur LDraw. Les pentes, arrondis et pièces spéciales viendront ensuite.
 
 Pour la régénérer : télécharger `complete.zip` (library.ldraw.org) et les CSV (`parts`, `part_categories`, `colors`, `elements`, `part_relationships`) de rebrickable.com/downloads dans `data/raw/`, décompresser, puis `python3 tools/build_db.py`.
+
+## Installer (Mac Apple silicon)
+
+Télécharger `Bricolo.dmg` et `Installer-Bricolo.command` depuis la page des [releases](https://github.com/Wudstyz/Bricolo/releases), les mettre dans le même dossier, puis lancer le script (clic droit › Ouvrir la première fois). Il installe l'app et télécharge les poids du réseau (≈ 11 Go) depuis Hugging Face. L'app n'est pas signée par Apple.
 
 ## Compiler
 
@@ -120,3 +127,8 @@ Code: © Wudstyz. LDraw parts library under CC BY 4.0 (ldraw.org). Rebrickable d
 **FR** — Sans modèle, Bricolo déduit le volume des silhouettes (fiable pour des formes simples, mais les parties fines comme un éventail deviennent des dalles). Avec [Pixal3D](https://github.com/TencentARC/Pixal3D) (TencentARC, MIT) exécuté par [pixal3d.cpp](https://github.com/raven38/pixal3d.cpp) (GGML + Metal), un réseau devine la forme 3D complète depuis 1 photo ou depuis 4 photos : éventails fins, ailes, têtes rondes. Tout reste local et hors-ligne ; les photos servent ensuite aux couleurs. Mise en place : `tools/build_pixal3d.sh` compile le moteur (Xcode et cmake requis ; `tools/make_app.sh` l'embarque ensuite dans l'app), puis l'app télécharge une seule fois les poids depuis Hugging Face (environ 5,8 Go pour une photo, 4,4 Go de plus pour quatre photos). Comptez quelques minutes par génération sur un Mac Apple Silicon. Le codeur d'images DINOv3 embarqué dans les poids est sous sa propre licence (voir `DINOV3_LICENSE.md` dans le dossier des poids).
 
 **EN** — Without the model, Bricolo infers the volume from silhouettes (fine for simple shapes, but thin parts such as a fan become slabs). With [Pixal3D](https://github.com/TencentARC/Pixal3D) (TencentARC, MIT) run by [pixal3d.cpp](https://github.com/raven38/pixal3d.cpp) (GGML + Metal), a network infers the full 3D shape from 1 photo or 4 photos: thin fans, wings, round heads. Everything stays local and offline; the photos then provide the colours. Setup: `tools/build_pixal3d.sh` builds the engine (needs Xcode and cmake; `tools/make_app.sh` then embeds it in the app), then the app downloads the weights once from Hugging Face (about 5.8 GB for one photo, 4.4 GB more for four photos). Expect a few minutes per generation on Apple Silicon. The DINOv3 image encoder bundled in the weights is under its own licence (see `DINOV3_LICENSE.md` in the weights folder).
+
+
+**FR** — Avec une seule photo, le dos est deviné : sa forme vient du réseau et ses couleurs de la couleur dominante de chaque rangée (hors peau), sans recopier le visage. Avec les quatre vues (ou une planche), le réseau voit tous les côtés ; elles sont remises à la même hauteur avant envoi. Une photo de côté n'est utilisée pour les couleurs que si sa silhouette correspond à la forme obtenue, sinon l'app prévient et l'ignore.
+
+**EN** — With a single photo the back is guessed: its shape comes from the network and its colours from each row's dominant (non-skin) colour, without copying the face. With all four views (or a sheet) the network sees every side; views are rescaled to the same height before being sent. A side photo is used for colours only if its silhouette matches the generated shape; otherwise the app warns and ignores it.

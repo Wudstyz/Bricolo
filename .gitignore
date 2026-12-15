@@ -4,3 +4,4 @@ build/
 data/raw/
 *.xcodeproj
 .DS_Store
+dist/

@@ -56,9 +56,18 @@ public enum Exporter {
             for id in st.pieceIDs {
                 let p = byID[id]!
                 guard let c = db.colors[p.colorID] else { continue }
-                let X = (Double(p.x) + Double(p.w) / 2) * 20, Z = (Double(p.z) + Double(p.d) / 2) * 20
-                let Y = -Double(p.top) * 8
-                let m = p.rotated ? "0 0 1 0 1 0 -1 0 0" : "1 0 0 0 1 0 0 0 1"
+                var X = (Double(p.x) + Double(p.w) / 2) * 20, Z = (Double(p.z) + Double(p.d) / 2) * 20
+                var Y = -Double(p.top) * 8
+                var m = p.rotated ? "0 0 1 0 1 0 -1 0 0" : "1 0 0 0 1 0 0 0 1"
+                if p.rot >= 0, let sh = db.shapeByRef[p.ref] {
+                    // l'origine de la pièce LDraw se déduit du centre de son empreinte et du plan de son dessus
+                    let R = ShapeDef.matrix(p.rot)
+                    let lx = -sh.cx, ly = -sh.ytop, lz = -sh.cz
+                    X += R[0] * lx + R[1] * ly + R[2] * lz
+                    Z += R[6] * lx + R[7] * ly + R[8] * lz
+                    Y += R[3] * lx + R[4] * ly + R[5] * lz
+                    m = R.map { fmt($0) }.joined(separator: " ")
+                }
                 s += "1 \(c.ldrawColorToken) \(fmt(X)) \(fmt(Y)) \(fmt(Z)) \(m) \(p.ref).dat\n"
             }
             s += "0 STEP\n"

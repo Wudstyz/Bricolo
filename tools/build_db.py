@@ -201,3 +201,4 @@ def main():
     print("->", OUT, OUT.stat().st_size // 1024, "Ko")
 
 main()
+import subprocess; subprocess.run([sys.executable, str(ROOT / "tools" / "build_shapes.py")], check=True)   # pentes

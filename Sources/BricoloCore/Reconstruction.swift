@@ -25,7 +25,7 @@ public struct ReconstructionSettings: Sendable {
     /// Reconstruction par réseau (Pixal3D) quand les poids sont installés.
     public var useNeural = true
     /// Nombre de familles de couleurs avant le passage en briques (0 = désactivé).
-    public var colorClusters = 12
+    public var colorClusters = 8
     public init() {}
 }
 
@@ -34,6 +34,22 @@ public struct VoxelModel: Sendable {
     public let nx: Int, nz: Int, nl: Int
     public var filled: [Bool]
     public var rgb: [RGB8]
+    /// Forme à reproduire, plus fine que plein/vide : un masque de 32 sous-cases (4 × 4 × 2) par case, bit (sy × 4 + sz) × 4 + sx,
+    /// sy = 0 pour la moitié haute. Vide si seul `filled` est connu (alors plein ou vide).
+    public var tmask: [UInt32] = []
+    /// Peau brute détectée par le réseau 3D : positions (colonne, couche, rangée) en unités de case, par blocs de `shellBlockMM` mm.
+    public var shell: [Float] = []
+    /// Étalonnage des photos après recalage : angle → (centre horizontal en px, mm par px, bas de l'objet en px). Sert à mesurer l'erreur de reprojection.
+    public var viewCal: [Int: [Double]] = [:]
+    /// −1 quand le volume a été retourné pour s'accorder aux photos (côtés droite/gauche échangés).
+    public var sideSign: Double = 1
+    /// Occupation d'origine du réseau (peau seule), avant tout comblement : sert à mesurer l'erreur de profondeur.
+    public var rawFilled: [Bool] = []
+    /// Cases juste après la conversion de la peau en grille de briques, avant comblement, symétrie et couleurs.
+    public var cellsOnly: [Bool] = []
+    /// Couleurs lues sur les photos, juste avant le regroupement en familles de couleurs (phase « Couleurs »).
+    public var rgbPhoto: [RGB8] = []
+    public var shellBlockMM: Float = 0
     public init(nx: Int, nz: Int, nl: Int) {
         self.nx = nx; self.nz = nz; self.nl = nl
         filled = [Bool](repeating: false, count: nx * nz * nl)
@@ -125,7 +141,10 @@ public enum Reconstructor {
         let w = s.width + 1, h = s.height + 1
         var t = [Int32](repeating: 0, count: w * h * 4)
         for y in 1..<h { for x in 1..<w {
-            let m = s.mask[(y - 1) * s.width + x - 1]
+            let px = x - 1, py = y - 1
+            // pixels de bord exclus : ils mêlent la couleur de l'objet à celle du fond (halo brun sur des cheveux noirs)
+            let m = s.mask[py * s.width + px] && px > 0 && py > 0 && px < s.width - 1 && py < s.height - 1
+                && s.mask[py * s.width + px - 1] && s.mask[py * s.width + px + 1] && s.mask[(py - 1) * s.width + px] && s.mask[(py + 1) * s.width + px]
             let p = ((y - 1) * s.width + x - 1) * 4
             let v: [Int32] = m ? [1, Int32(s.rgba[p]), Int32(s.rgba[p + 1]), Int32(s.rgba[p + 2])] : [0, 0, 0, 0]
             for k in 0..<4 {
@@ -166,21 +185,82 @@ public enum Reconstructor {
                     if !model.isFilled(ix + 1, iz, l) { nxv += 1 }
                     if !model.isFilled(ix, iz - 1, l) { nzv -= 1 }
                     if !model.isFilled(ix, iz + 1, l) { nzv += 1 }
-                    var bestIdx = 0, bestDot = -Double.infinity
-                    for (i, v) in infos.enumerated() {
-                        let dot = nxv * v.sinT + nzv * v.cosT
-                        if dot > bestDot + 1e-9 { bestDot = dot; bestIdx = i }
+                    // Vues triées par orientation ; on prend la meilleure dont le rayon vers l'objectif n'est pas masqué
+                    // par une autre partie du modèle (sinon la cape de devant colore la queue de derrière).
+                    var order = infos.indices.map { (i: $0, d: nxv * infos[$0].sinT + nzv * infos[$0].cosT) }
+                    order.sort { $0.d > $1.d }
+                    var bestIdx = -1, bestDot = -Double.infinity
+                    var cols = [RGB8]()
+                    for o in order where o.d >= minDot {
+                        let v = infos[o.i]
+                        var blocked = false
+                        var t = 0.6
+                        while t < 40 {
+                            let fx = Double(ix) + 0.5 + v.sinT * t, fz = Double(iz) + 0.5 + v.cosT * t
+                            let jx = Int(fx.rounded(.down)), jz = Int(fz.rounded(.down))
+                            if jx < 0 || jz < 0 || jx >= nx || jz >= nz { break }
+                            if (jx != ix || jz != iz) && model.filled[model.idx(jx, jz, l)] { blocked = true; break }
+                            t += 0.5
+                        }
+                        if blocked { continue }
+                        if bestIdx < 0 { bestIdx = o.i; bestDot = o.d }
+                        else if o.d > 0.3 {
+                            let u2 = X * v.cosT - Z * v.sinT
+                            let hw2 = max(1.0, 4 / v.mmPerPx), hh2 = max(1.0, 1.6 / v.mmPerPx)
+                            if let c = sample(v, px: v.cx + u2 / v.mmPerPx, py: v.bottom - Y / v.mmPerPx, halfW: hw2, halfH: hh2) { cols.append(c) }
+                        }
                     }
-                    if bestDot < minDot { continue }
+                    if bestIdx < 0 { continue }
                     let v = infos[bestIdx]
                     let u = X * v.cosT - Z * v.sinT
                     let px = v.cx + u / v.mmPerPx, py = v.bottom - Y / v.mmPerPx
                     let hw = max(1.0, 4 / v.mmPerPx), hh = max(1.0, 1.6 / v.mmPerPx)
-                    if let c = sample(v, px: px, py: py, halfW: hw, halfH: hh) { model.rgb[model.idx(ix, iz, l)] = c; seen[model.idx(ix, iz, l)] = true }
+                    if let c = sample(v, px: px, py: py, halfW: hw, halfH: hh) {
+                        // Deux photos qui voient la même case en désaccord franc : couleur douteuse, elle sera déduite des voisines.
+                        if cols.contains(where: { $0.lab.perceptual(c.lab) > 60 * 60 }) { continue }
+                        model.rgb[model.idx(ix, iz, l)] = c; seen[model.idx(ix, iz, l)] = true
+                    }
                 }
             }
         }
         return seen
+    }
+
+    /// Désaccord moyen entre deux photos qui voient la même case (visibles toutes deux, non masquées) : faible quand l'orientation
+    /// du volume est la bonne (la face voit la face), forte quand le visage est peint sur le dos.
+    static func colourMismatch(_ model: VoxelModel, infos: [ViewInfo]) -> Double {
+        let nx = model.nx, nz = model.nz, nl = model.nl
+        let offX = Double(nx) / 2, offZ = Double(nz) / 2
+        var total = 0.0, n = 0
+        for l in stride(from: 0, to: nl, by: 2) {
+            let Y = (Double(l) + 0.5) * cellY
+            for iz in 0..<nz { for ix in 0..<nx where model.filled[model.idx(ix, iz, l)] {
+                var nxv = 0.0, nzv = 0.0
+                if !model.isFilled(ix - 1, iz, l) { nxv -= 1 }
+                if !model.isFilled(ix + 1, iz, l) { nxv += 1 }
+                if !model.isFilled(ix, iz - 1, l) { nzv -= 1 }
+                if !model.isFilled(ix, iz + 1, l) { nzv += 1 }
+                if nxv == 0 || nzv == 0 { continue }        // case d'angle seulement : deux vues voisines la voient
+                let X = (Double(ix) + 0.5 - offX) * cellXZ, Z = (Double(iz) + 0.5 - offZ) * cellXZ
+                var cols = [RGB8]()
+                for v in infos {
+                    let d = nxv * v.sinT + nzv * v.cosT
+                    if d < 0.5 { continue }
+                    var blocked = false, t = 0.6
+                    while t < 40 {
+                        let jx = Int((Double(ix) + 0.5 + v.sinT * t).rounded(.down)), jz = Int((Double(iz) + 0.5 + v.cosT * t).rounded(.down))
+                        if jx < 0 || jz < 0 || jx >= nx || jz >= nz { break }
+                        if (jx != ix || jz != iz) && model.filled[model.idx(jx, jz, l)] { blocked = true; break }
+                        t += 0.5
+                    }
+                    if blocked { continue }
+                    let u = X * v.cosT - Z * v.sinT
+                    if let c = sample(v, px: v.cx + u / v.mmPerPx, py: v.bottom - Y / v.mmPerPx, halfW: max(1.0, 4 / v.mmPerPx), halfH: max(1.0, 1.6 / v.mmPerPx)) { cols.append(c) }
+                }
+                if cols.count >= 2 { total += min(60.0, cols[0].lab.perceptual(cols[1].lab).squareRoot()); n += 1 }
+            } }
+        }
+        return n > 20 ? total / Double(n) : 0
     }
 
     /// Filtre bilatéral 3D : chaque case prend la moyenne de ses 26 voisines pleines dont la couleur est proche
@@ -216,13 +296,17 @@ public enum Reconstructor {
     /// Regroupe les couleurs en `clusters` familles (k-means en Lab), puis supprime les cases isolées d'une autre famille.
     /// Un vêtement blanc ombré devient une seule famille ; un chapeau noir à reflets gris aussi. Les détails de plus d'une case
     /// (yeux, motifs) survivent. Les briques adoptent ensuite une couleur par famille.
-    static func posterizeColors(_ m: inout VoxelModel, clusters k: Int) {
+    static func posterizeColors(_ m: inout VoxelModel, clusters k: Int, lightness: Double? = nil) {
         guard k > 1 else { return }
         let nx = m.nx, nz = m.nz, nl = m.nl
         var idx = [Int](); idx.reserveCapacity(m.filled.count)
         for i in 0..<m.filled.count where m.filled[i] { idx.append(i) }
         guard idx.count > k else { return }
-        let pts = idx.map { m.rgb[$0].lab }
+        // Une ombre n'est pas une couleur : c'est de la lumière en moins. On regroupe donc surtout selon la teinte, la clarté ne
+        // comptant que pour une fraction (BRICOLO_LW, 0.45 par défaut ; 1 = ancien comportement).
+        let lw = lightness ?? Double(ProcessInfo.processInfo.environment["BRICOLO_LW"] ?? "") ?? 0.6
+        func flat(_ c: Lab) -> Lab { Lab(l: 55 + (c.l - 55) * lw, a: c.a, b: c.b) }
+        let pts = idx.map { flat(m.rgb[$0].lab) }
         // k-means++ déterministe : on part de la couleur moyenne, puis la plus éloignée des centres déjà choisis.
         var centers = [Lab]()
         var mean = (l: 0.0, a: 0.0, b: 0.0)
@@ -251,28 +335,89 @@ public enum Reconstructor {
         // Familles trop proches : fusionnées (un gris foncé et un gris un peu moins foncé n'ont pas à devenir deux briques).
         var remap = Array(0..<k)
         for i in 0..<k { for j in (i + 1)..<k where remap[j] == j && remap[i] == i && centers[i].distance2(centers[j]) < 11 * 11 { remap[j] = i } }
+        // Petites familles (reflets, ombres : moins de 3 % des cases) proches d'une grande : absorbées. Un reflet clair sur une tête
+        // bleue ne doit pas devenir une brique grise ; un détail de teinte franchement différente (antenne, yeux) est conservé.
+        var sizes = [Int](repeating: 0, count: k)
+        for j in 0..<idx.count { sizes[remap[assign[j]]] += 1 }
+        let small = max(1, idx.count * 3 / 100)
+        for c in 0..<k where remap[c] == c && sizes[c] > 0 && sizes[c] < small {
+            var bestD = Double.infinity, bestC = -1
+            for o in 0..<k where remap[o] == o && o != c && sizes[o] >= small {
+                let d = centers[c].distance2(centers[o])
+                if d < bestD { bestD = d; bestC = o }
+            }
+            if bestC >= 0, bestD < 30 * 30 { remap[c] = bestC; sizes[bestC] += sizes[c]; sizes[c] = 0 }
+        }
+        for c in 0..<k where remap[c] != c && remap[remap[c]] != remap[c] { remap[c] = remap[remap[c]] }
         var cluster = [Int](repeating: -1, count: m.filled.count)
         for (j, i) in idx.enumerated() { cluster[i] = remap[assign[j]] }
-        // Cases isolées : une case dont au moins 5 voisines sur 6 (pleines) partagent une autre famille.
-        for _ in 0..<3 {
-            var next = cluster
-            for l in 0..<nl { for z in 0..<nz { for x in 0..<nx {
-                let i = (l * nz + z) * nx + x
-                guard cluster[i] >= 0 else { continue }
-                var votes = [Int: Int](), total = 0
-                for (dx, dz, dl) in [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)] {
-                    let X = x + dx, Z = z + dz, L = l + dl
-                    guard X >= 0, Z >= 0, L >= 0, X < nx, Z < nz, L < nl else { continue }
-                    let c = cluster[(L * nz + Z) * nx + X]
-                    if c >= 0 { votes[c, default: 0] += 1; total += 1 }
-                }
-                if let (c, v) = votes.max(by: { $0.value < $1.value }), c != cluster[i], v >= 4 || (total <= 5 && v == total && total >= 3) { next[i] = c }
-            } } }
-            cluster = next
+        // Étiquetage global (champ de Markov) : chaque case choisit la famille qui minimise
+        //   écart à sa couleur observée  +  λ × nombre de voisines (6) d'une autre famille.
+        // Une seule énergie remplace la pile de filtres : un détail n'est conservé que si les photos le soutiennent plus que le lissage ne le coûte.
+        let env = ProcessInfo.processInfo.environment
+        if env["BRICOLO_NOMRF"] != nil {
+            for _ in 0..<3 {
+                var next = cluster
+                for l in 0..<nl { for z in 0..<nz { for x in 0..<nx {
+                    let i = (l * nz + z) * nx + x
+                    guard cluster[i] >= 0 else { continue }
+                    var votes = [Int: Int](), total = 0
+                    for (dx, dz, dl) in [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)] {
+                        let X = x + dx, Z = z + dz, L = l + dl
+                        guard X >= 0, Z >= 0, L >= 0, X < nx, Z < nz, L < nl else { continue }
+                        let c = cluster[(L * nz + Z) * nx + X]
+                        if c >= 0 { votes[c, default: 0] += 1; total += 1 }
+                    }
+                    if let (c, v) = votes.max(by: { $0.value != $1.value ? $0.value < $1.value : $0.key > $1.key }), c != cluster[i], v >= 4 || (total <= 5 && v == total && total >= 3) || (votes[cluster[i]] == nil && total >= 3 && v >= 2) { next[i] = c }
+                } } }
+                cluster = next
+            }
+        } else {
+            let lambda = Double(env["BRICOLO_LAMBDA"] ?? "") ?? 3.0
+            let labels = Array(Set(idx.map { cluster[$0] })).sorted()
+            let obs = (0..<m.filled.count).map { m.filled[$0] ? flat(m.rgb[$0].lab) : Lab(l: 0, a: 0, b: 0) }
+            // coût de donnée : écart ΔE / 10, précalculé par case et par famille
+            var data = [Float](repeating: 0, count: m.filled.count * k)
+            for i in idx { for c in labels { data[i * k + c] = Float(obs[i].perceptual(centers[c]).squareRoot() / 10) } }
+            let nb = [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)]
+            for _ in 0..<10 {
+                var changed = 0
+                for l in 0..<nl { for z in 0..<nz { for x in 0..<nx {
+                    let i = (l * nz + z) * nx + x
+                    guard cluster[i] >= 0 else { continue }
+                    var nbs = [Int]()
+                    for (dx, dz, dl) in nb {
+                        let X = x + dx, Z = z + dz, L = l + dl
+                        guard X >= 0, Z >= 0, L >= 0, X < nx, Z < nz, L < nl else { continue }
+                        let c = cluster[(L * nz + Z) * nx + X]
+                        if c >= 0 { nbs.append(c) }
+                    }
+                    var best = cluster[i], bestE = Double.infinity
+                    for c in labels {
+                        var e = Double(data[i * k + c])
+                        for n in nbs where n != c { e += lambda }
+                        if e < bestE - 1e-9 { bestE = e; best = c }
+                    }
+                    if best != cluster[i] { cluster[i] = best; changed += 1 }
+                } } }
+                if changed == 0 { break }
+            }
         }
-        // Couleur finale : moyenne réelle (RGB) de chaque famille, pour rester fidèle à la photo.
+        // Couleur finale : la teinte « éclairée » de chaque famille. Les cases plus sombres que la médiane de la famille sont des
+        // ombres portées ou des zones peu éclairées ; les compter ferait une couleur ternie qui n'existe pas sur l'objet.
         var acc = [(Double, Double, Double, Double)](repeating: (0, 0, 0, 0), count: k)
-        for i in idx { let c = cluster[i]; acc[c].0 += Double(m.rgb[i].r); acc[c].1 += Double(m.rgb[i].g); acc[c].2 += Double(m.rgb[i].b); acc[c].3 += 1 }
+        if env["BRICOLO_NOVIVID"] != nil {
+            for i in idx { let c = cluster[i]; acc[c].0 += Double(m.rgb[i].r); acc[c].1 += Double(m.rgb[i].g); acc[c].2 += Double(m.rgb[i].b); acc[c].3 += 1 }
+        } else {
+            // Classement : éclairé ET franc. L'ombre (sombre) comme le reflet/joint délavé (peu saturé) sont écartés.
+            var members = [[(l: Double, i: Int)]](repeating: [], count: k)
+            for i in idx { let lab = m.rgb[i].lab; members[cluster[i]].append((lab.l * 0.5 + (lab.a * lab.a + lab.b * lab.b).squareRoot(), i)) }
+            for c in 0..<k where !members[c].isEmpty {
+                var use = members[c].sorted { $0.l > $1.l }
+                use = Array(use.prefix(max(1, use.count * 45 / 100)))
+                for e in use { let i = e.i; acc[c].0 += Double(m.rgb[i].r); acc[c].1 += Double(m.rgb[i].g); acc[c].2 += Double(m.rgb[i].b); acc[c].3 += 1 }
+            }
+        }
         for i in idx {
             let c = cluster[i], n = max(1, acc[c].3)
             var r = acc[c].0 / n, g = acc[c].1 / n, b = acc[c].2 / n
@@ -287,19 +432,39 @@ public enum Reconstructor {
     /// Les cases que aucune photo ne voit prennent la couleur de la case colorée la plus proche
     /// (le réseau invente des teintes pastel peu fiables : mieux vaut prolonger les vraies couleurs).
     static func propagateColors(_ m: inout VoxelModel, seen: [Bool]) {
-        var done = seen, queue = [Int](), head = 0
-        for i in 0..<seen.count where seen[i] && m.filled[i] { queue.append(i) }
-        guard !queue.isEmpty else { return }
+        var done = seen
         let nx = m.nx, nz = m.nz, nl = m.nl
-        while head < queue.count {
-            let i = queue[head]; head += 1
-            let x = i % nx, z = (i / nx) % nz, l = i / (nx * nz)
-            for (dx, dz, dl) in [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)] {
-                let X = x + dx, Z = z + dz, L = l + dl
-                guard X >= 0, Z >= 0, L >= 0, X < nx, Z < nz, L < nl else { continue }
-                let j = (L * nz + Z) * nx + X
-                if m.filled[j] && !done[j] { done[j] = true; m.rgb[j] = m.rgb[i]; queue.append(j) }
+        var frontier = [Int]()
+        for i in 0..<seen.count where seen[i] && m.filled[i] { frontier.append(i) }
+        guard !frontier.isEmpty else { return }
+        let dirs = [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)]
+        // Couche par couche : une case prend la couleur la plus fréquente parmi ses voisines déjà colorées
+        // (et non celle du premier voisin rencontré : une cape voisine ne doit pas teindre une queue).
+        while !frontier.isEmpty {
+            var cand = [Int: [RGB8]]()
+            for i in frontier {
+                let x = i % nx, z = (i / nx) % nz, l = i / (nx * nz)
+                for (dx, dz, dl) in dirs {
+                    let X = x + dx, Z = z + dz, L = l + dl
+                    guard X >= 0, Z >= 0, L >= 0, X < nx, Z < nz, L < nl else { continue }
+                    let j = (L * nz + Z) * nx + X
+                    if m.filled[j] && !done[j] { cand[j, default: []].append(m.rgb[i]) }
+                }
             }
+            var next = [Int]()
+            for (j, cols) in cand {
+                // regroupement grossier (32 niveaux par canal) pour trouver la couleur dominante
+                var bins = [Int: (n: Int, r: Int, g: Int, b: Int)]()
+                for c in cols {
+                    let k = Int(c.r >> 5) << 6 | Int(c.g >> 5) << 3 | Int(c.b >> 5)
+                    var e = bins[k] ?? (0, 0, 0, 0); e.n += 1; e.r += Int(c.r); e.g += Int(c.g); e.b += Int(c.b); bins[k] = e
+                }
+                let top = bins.values.max(by: { $0.n != $1.n ? $0.n < $1.n : ($0.r + $0.g + $0.b) < ($1.r + $1.g + $1.b) })!
+                m.rgb[j] = RGB8(r: UInt8(top.r / top.n), g: UInt8(top.g / top.n), b: UInt8(top.b / top.n))
+                next.append(j)
+            }
+            for j in next { done[j] = true }
+            frontier = next.sorted()
         }
     }
 

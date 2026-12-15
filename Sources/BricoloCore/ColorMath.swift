@@ -31,8 +31,10 @@ public struct Lab: Sendable {
     /// plutôt que de tomber sur un gris de même clarté.
     public func perceptual(_ o: Lab) -> Double {
         let dl = l - o.l, da = a - o.a, db = b - o.b
-        return 0.5 * dl * dl + da * da + db * db
+        return Lab.lightnessWeight * dl * dl + da * da + db * db
     }
+    /// Poids de la clarté dans la distance : une ombre est de la lumière en moins, pas une autre couleur ; la teinte prime (BRICOLO_LWP, 1,5 = ancien réglage).
+    public static let lightnessWeight: Double = Double(ProcessInfo.processInfo.environment["BRICOLO_LWP"] ?? "") ?? 0.5
     public func distance2(_ o: Lab) -> Double {
         let dl = l - o.l, da = a - o.a, db = b - o.b
         return dl * dl + da * da + db * db

@@ -105,6 +105,37 @@ public enum Segmenter {
         return segs
     }
 
+    /// Vues collées par une ombre au sol, des ailes ou un contact : une plage bien plus large que la médiane est coupée au creux
+    /// d'occupation le plus net ; une planche en rangée où tout est collé (une seule plage large) est coupée en quatre.
+    static func splitMerged(_ segsIn: [(Int, Int)], cols: [Int], width w: Int, height h: Int) -> [(Int, Int)] {
+        guard !segsIn.isEmpty else { return segsIn }
+        func valley(_ a: Int, _ b: Int, near target: Int, span: Int) -> Int {
+            var best = target, bv = Int.max
+            for x in max(a + 1, target - span)...min(b - 1, target + span) where cols[x] < bv { bv = cols[x]; best = x }
+            return best
+        }
+        var segs = segsIn
+        if segs.count == 1, let s0 = segs.first, Double(s0.1 - s0.0 + 1) > 1.5 * Double(h) {
+            // rangée de 4 vues collées : coupes aux creux proches des quarts
+            let a = s0.0, b = s0.1, wd = b - a + 1
+            let cuts = (1...3).map { valley(a, b, near: a + wd * $0 / 4, span: wd / 10) }
+            return [(a, cuts[0] - 1), (cuts[0] + 1, cuts[1] - 1), (cuts[1] + 1, cuts[2] - 1), (cuts[2] + 1, b)]
+        }
+        let widths = segs.map { $0.1 - $0.0 + 1 }.sorted()
+        let median = Double(widths[widths.count / 2])
+        guard segs.count >= 2 else { return segs }
+        var out = [(Int, Int)]()
+        for sg in segs {
+            let wd = sg.1 - sg.0 + 1
+            if Double(wd) > 1.7 * median {
+                let c = valley(sg.0, sg.1, near: (sg.0 + sg.1) / 2, span: wd / 6)
+                out.append((sg.0, c - 1)); out.append((c + 1, sg.1))
+            } else { out.append(sg) }
+        }
+        segs = out
+        return segs
+    }
+
     /// Découpe une planche en silhouettes : une rangée de vues (gauche → droite) ou une grille de sprites.
     public static func sheetImport(from image: CGImage, method: SegmentationMethod = .auto,
                                    tolerance: Double = 48, maxDimension: Int = 1600) -> SheetImport {
@@ -121,7 +152,8 @@ public enum Segmenter {
         }
         func views(inRows y0: Int, _ y1: Int, firstOnly: Bool) -> [Silhouette] {
             let cols = occupancyCols(y0, y1)
-            let segs = runs(cols, minGap: max(4, w / 80))
+            var segs = runs(cols, minGap: max(4, w / 80))
+            segs = splitMerged(segs, cols: cols, width: w, height: y1 - y0 + 1)
             guard let biggest = segs.map({ cols[$0.0...$0.1].reduce(0, +) }).max() else { return [] }
             var out: [Silhouette] = []
             for seg in segs where cols[seg.0...seg.1].reduce(0, +) * 10 >= biggest {
